@@ -1,0 +1,47 @@
+name: publish
+
+# ⚠ 本仓库**不用 Releases**：不打 tag 分发、不建 Release。
+#   安装源就是默认分支（`magpie plugin add github:cat-clash/magpie-loomy-auth`），
+#   版本号看 `package.json`，改动看 `CHANGELOG.md`。
+#
+# 这份文件的唯一用途：需要往 npm 发版时**手动**跑一次
+# （Actions → publish → Run workflow）。没有 NPM_TOKEN 或该版本已存在时**跳过**，
+# 不判失败 —— 同名包（`magpie-plugin-loomy-auth`）目前由上游账号持有。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: 测试与打包清单
+        run: |
+          set -euo pipefail
+          npm test
+          npm pack --dry-run
+      - name: Publish（版本已存在或没 NPM_TOKEN 就跳过）
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          NPM_NAME=$(node -p "require('./package.json').name")
+          if npm view "$NPM_NAME@$VERSION" version >/dev/null 2>&1; then
+            echo "::warning title=npm 版本已存在::$NPM_NAME@$VERSION 已在 npm；跳过重复发布"
+            exit 0
+          fi
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "::warning title=未配置 NPM_TOKEN::本仓库默认不发 npm（安装源是 git 主分支）"
+            exit 0
+          fi
+          npm run publish:npm
