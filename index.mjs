@@ -95,6 +95,10 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
   // 目录进程内缓存：session -> { at, models }
   const catalog = new Map()
 
+  // 团队身份同步失败后的熔断截止时间（一次失败换 60 秒安静，
+  // 免得目录每次刷新都卡在身份接口上 —— 本机实测宿主内会整段 20 秒超时）
+  let teamSyncDownUntil = 0
+
   // 新手任务缓存：session -> { at, value }。10 分钟，足够跟上任务进度，
   // 又不至于让每次 usage 刷新都多打一个端点。
   const onboardingCache = new Map()
@@ -488,33 +492,51 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
         const credential = _pure.credentialOf(auth)
         if (!credential) return fallback
 
-        // Magpie 拨动 provider 开关只会调用 models；不要在 usage 里切换身份。
-        if (teamMode) {
+        // ⚠ 缓存命中**直接返回，零网络请求**。
+        //   以前 teamMode.sync 在缓存判断之前执行 —— 每次 models 刷新（哪怕缓存
+        //   新鲜）都要打一次 GET /user/identity，而它一失败（本机实测宿主内 DNS
+        //   对 loomyad.xunfei.cn 间歇性 ENOTFOUND）整个 models 调用就 throw，
+        //   magpie 随即高频重试，把一次几秒的 DNS 抖动放大成上百条错误日志
+        //   （2026-12-03 起实测：单次爆发 128 条 / 20 秒）。
+        const hit = catalog.get(credential.session)
+        if (hit && Date.now() - hit.at < CATALOG_TTL_MS) return hit.models
+
+        // 团队身份同步是**辅助项**：只在目录真正过期时才做，失败不致命。
+        // 以前这里 catch 后直接 throw —— 身份接口抖动一次，模型目录整片挂掉。
+        // 现在失败只清一次缓存并记日志，继续用缓存/静态表兜底。
+        // 另加 60 秒熔断：身份接口不可用时（本机实测宿主内会整段 20 秒超时），
+        // 别让每次目录刷新都白等一轮。
+        if (teamMode && Date.now() >= teamSyncDownUntil) {
           try {
             if (await teamMode.sync(credential)) {
               clearUsageCache()
               catalog.delete(credential.session)
             }
           } catch (error) {
+            teamSyncDownUntil = Date.now() + 60_000
             clearUsageCache()
-            catalog.delete(credential.session)
-            throw error
+            log(`团队身份同步失败（不影响目录）：${error?.message ?? error}`, "warn")
           }
         }
-
-        const hit = catalog.get(credential.session)
-        if (hit && Date.now() - hit.at < CATALOG_TTL_MS) return hit.models
 
         try {
           const models = await liveModels(credential.session, fallback)
           catalog.set(credential.session, { at: Date.now(), models })
           return models
         } catch (error) {
-          log(`目录拉取失败，回退静态表：${error?.message ?? error}`, "warn")
           // 登录被拒 → 标记账号（magpie 会提示重新登录）
           if (error?.signIn === "expired" || /401|403|登录|失效/.test(String(error?.message))) {
             throw Object.assign(new Error("Loomy 登录已失效，请重新登录"), { signIn: "expired" })
           }
+          // 拉取失败但手里有（哪怕过期的）缓存目录 → 用旧的，别退回静态表：
+          // 目录内容几小时才变一次，10 分钟前的目录远比静态兜底表准确，
+          // 也避免「瞬时 DNS 抖动 → 卡片模型列表跳变」。
+          const stale = catalog.get(credential.session)
+          if (stale) {
+            log(`目录拉取失败，暂用缓存目录（${Math.round((Date.now() - stale.at) / 60000)} 分钟前）：${error?.message ?? error}`, "warn")
+            return stale.models
+          }
+          log(`目录拉取失败，回退静态表：${error?.message ?? error}`, "warn")
           return fallback
         }
       },

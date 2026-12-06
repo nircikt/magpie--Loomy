@@ -87,6 +87,20 @@ export const ERROR_CODES = Object.freeze({
 export const REQUEST_TIMEOUT_MS = 20_000
 export const CHAT_TIMEOUT_MS = 300_000
 
+/**
+ * 可选的一次性兜底代理（`LOOMY_PROXY=http://127.0.0.1:7897`）。
+ *
+ * 背景（2026-12-06 实测）：magpie 插件宿主进程内对 `loomyad.xunfei.cn` 的
+ * DNS 解析会**间歇性 ENOTFOUND**（裸 Bun / PowerShell 同刻完全正常，
+ * 见 KNOWN_ISSUES 陷阱 #25）。宿主自己的代理走 `MAGPIE_*_PROXY`，而宿主
+ * 以 `proxy: ""` 显式直连 —— 插件拿不到宿主的代理设置，也**不替用户猜端口**。
+ * 所以：只认显式环境变量；设置后，连接层失败的那次重试会走它（Bun fetch 的
+ * `proxy` 选项，宿主会把「自带 proxy 的请求」原样放行）。
+ */
+export function configuredProxy() {
+  return trim(process.env.LOOMY_PROXY)
+}
+
 /** 上游业务日按东八区计（实测 dailyCycleDate 与北京时间一致）。 */
 export const BEIJING_UTC_OFFSET_MS = 8 * 3600_000
 

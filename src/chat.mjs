@@ -25,7 +25,7 @@
 //   漏拦 = 上游回一次错误（有明确文案）；错拦 = 一个好好的号发不出请求。
 
 import { _pure } from "./pure.mjs"
-import { CHAT_TIMEOUT_MS, CLIENT_UA, ERROR_CODES } from "./constants.mjs"
+import { CHAT_TIMEOUT_MS, CLIENT_UA, ERROR_CODES, configuredProxy } from "./constants.mjs"
 import { stripOfficialSoulPrompt } from "./prompt.mjs"
 import { chatTracingHeaders } from "./tracing.mjs"
 import { exhausted } from "./usage.mjs"
@@ -35,6 +35,7 @@ import {
   BUSY_MAX_WAIT_MS,
   busyDelayMs,
   classifyUpstream,
+  isConnectionLayerFailure,
   retryAfterMs,
   secondsUntilReset,
   shouldRetry,
@@ -157,8 +158,15 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
     return new Headers(headers)
   }
 
-  const sendOnce = (body, { renewTracing = false } = {}) =>
-    fetcher(target, { ...(init ?? {}), method, headers: headersFor(renewTracing), body: body || undefined, signal })
+  const sendOnce = (body, { renewTracing = false, proxy = undefined } = {}) =>
+    fetcher(target, {
+      ...(init ?? {}),
+      method,
+      headers: headersFor(renewTracing),
+      body: body || undefined,
+      ...(proxy ? { proxy } : {}),
+      signal,
+    })
 
   // ── 发送 + 上游失败分层（详见 `src/resilience.mjs` 顶部）──────────────────
   //
@@ -166,12 +174,30 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
   let response
   let busyRetries = 0
   let spentBackoffMs = 0
-  for (let attempt = 0; ; attempt++) {
+  let connRetries = 0
+  let attempt = 0
+  const proxyRetry = configuredProxy()
+  while (true) {
     try {
-      response = await sendOnce(bodyText, { renewTracing: attempt > 0 })
+      // 忙重试与连接层重试都要换一份新的 traceparent（另一条投递）；
+      // 图片形态重发（②'）才复用同一条消息的追踪头。
+      response = await sendOnce(bodyText, {
+        renewTracing: attempt > 0 || connRetries > 0,
+        proxy: connRetries > 0 ? proxyRetry : undefined,
+      })
     } catch (error) {
       // 只有**调用方**主动取消才往外抛；本插件自己的超时按上游失败处理
       if (callerSignal?.aborted) throw error
+      // ④' 连接层失败（DNS 解析 / 拒连 / 重置）有界重试一次：
+      //   宿主进程内对 loomyad.xunfei.cn 的 DNS 会间歇性 ENOTFOUND，毫秒级失败，
+      //   短退避重试一次就能救回；设了 `LOOMY_PROXY` 时这次重试走代理（代理侧解析
+      //   域名，绕开宿主 DNS）；超时则**不重试**（已经等过一轮，重试=翻倍耗时），
+      //   直接按 504 交回宿主换号。
+      if (connRetries < 1 && isConnectionLayerFailure(error)) {
+        connRetries += 1
+        await sleep(150, callerSignal)
+        continue
+      }
       return networkFailure(error)
     }
 
@@ -196,6 +222,7 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
     spentBackoffMs += nextWait
     busyRetries += 1
     await sleep(nextWait, callerSignal)
+    attempt += 1
   }
 
   // 重试过才拿到的好响应：留个排障头（改 body 时不能，2xx 只加头）

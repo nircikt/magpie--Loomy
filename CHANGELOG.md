@@ -3,6 +3,24 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.2.1 — 2026-12-06
+
+**宿主内 DNS 间歇性 ENOTFOUND 不再导致「整片报错 + 高频重试」**
+
+- `provider.models` 改为**缓存优先**：先查目录缓存（10 分钟内命中直接返回，零网络请求），
+  团队身份同步只在目录过期时才做 —— 此前 `teamMode.sync()`（GET `/user/identity`）
+  在缓存判断之前执行，每次 models 刷新都要打一次身份接口，一失败整份目录就 throw。
+- 团队身份同步失败**不再致命**：记一条 warn、清一次缓存、继续用缓存/静态表兜底，
+  不再把一次身份接口抖动放大成上百条错误日志（实测单次爆发 128 条 / 20 秒）。
+- 目录拉取失败时**优先复用陈旧缓存**：10 分钟前的目录远比静态兜底表准确，
+  也避免「瞬时 DNS 抖动 → 卡片模型列表跳变」。
+- 只读 GET 端点（models / balance / records / identity / team-points / onboarding / invite）
+  加**有界连接层重试一次**（250ms 间隔，仅 ENOTFOUND/ECONNREFUSED/ECONNRESET 等毫秒级失败；
+  超时不重试）。宿主进程内对 `loomyad.xunfei.cn` 的解析会间歇性 ENOTFOUND
+  （KNOWN_ISSUES 陷阱 #25/#7 的机制，裸 Bun 同刻完全正常）。
+- 聊天请求同样在连接层失败时**重试一次**（150ms），命中宿主 DNS 抖动时不至于
+  让用户看到一次 503 换号。
+
 ## 0.2.0 — 2026-12-01
 
 **429 不再是「整张卡变红」：上游忙只重试、账号没额度才记限流**

@@ -86,6 +86,33 @@ export function isMoneyText(text) {
 }
 
 /**
+ * 这是不是「连接层失败」（DNS 解析 / 拒绝连接 / 连接被重置）。
+ *
+ * 判据：失败**极快**（毫秒级）且**几秒后可能自愈** —— 本机实测 magpie 宿主
+ * 进程内对 loomyad.xunfei.cn 的 DNS 会间歇性 ENOTFOUND（KNOWN_ISSUES 陷阱
+ * #25/#7 的机制），而裸 Bun / PowerShell 同一时刻完全正常。对这种失败
+ * 有界重试一次几乎无代价；对**超时**则相反（已经等过一轮，重试等于翻倍耗时）。
+ *
+ * fetch 的真实 code 在 `cause` 链里（Bun/undici 的 Error 本体不带 code）。
+ */
+export function isConnectionLayerFailure(error) {
+  if (error?.name === "TimeoutError" || error?.name === "AbortError" || error?.code === "ABORT_ERR") {
+    return false
+  }
+  const code = String(error?.cause?.code ?? error?.code ?? "")
+  return (
+    code === "ENOTFOUND" ||
+    code === "ECONNREFUSED" ||
+    code === "ECONNRESET" ||
+    code === "ECONNABORTED" ||
+    code === "ETIMEDOUT" ||
+    code === "EPIPE" ||
+    code === "UND_ERR_CONNECT" ||
+    code === "UND_ERR_SOCKET"
+  )
+}
+
+/**
  * 把「状态码 + 文案」归成一个词：`money` / `busy` / `rate` / `none`。
  *
  * 优先级：钱 > 忙 > 裸 429。钱和忙的文案不会互相包含，但顺序也固定下来，

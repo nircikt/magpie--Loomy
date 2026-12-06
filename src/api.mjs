@@ -8,6 +8,7 @@
 // ⇒ 热路径只用一次请求；quota 从凭据里取，不为它多发一次。
 
 import { _pure } from "./pure.mjs"
+import { isConnectionLayerFailure } from "./resilience.mjs"
 import { secrets, traceId } from "./crypto.mjs"
 import {
   APP_ID,
@@ -22,6 +23,7 @@ import {
   LEDGER_PAGE_SIZE,
   REQUEST_TIMEOUT_MS,
   XFYUN_ACCOUNT_BASE,
+  configuredProxy,
 } from "./constants.mjs"
 
 const {
@@ -52,23 +54,38 @@ function integrationHeaders(session) {
  *
  * ⚠ 上游有部分错误是 **HTTP 200 + 信封 `{code:"100002"}`**，
  *   所以「状态码 ok」不等于「成功」—— 一律交给 ensureSuccess 判业务码。
+ *
+ * ⚠ `retryDns`：只对**只读 GET** 打开 —— 本机实测 magpie 宿主进程内对
+ *   `loomyad.xunfei.cn` 的 DNS 解析会**间歇性 ENOTFOUND**（几秒后自愈，
+ *   裸 Bun / PowerShell 均稳定，见 KNOWN_ISSUES 陷阱 #25/#7 机制）。
+ *   这种失败返回极快（毫秒级），有界重试一次代价很小，却能把宿主侧
+ *   models / usage 刷新从「整片报错 + 高频重试」里救回来。
+ *   ⚠ 写端点**绝不重试**（first-login / tasks/complete / activation /
+ *   current-team 幂等与否不由我们保证，宁可失败交给宿主重试）。
  */
-export async function tokenRequest(method, pathAndQuery, session, body, what, fetcher = fetch) {
+export async function tokenRequest(method, pathAndQuery, session, body, what, fetcher = fetch, retryDns = false) {
   const headers = { ...integrationHeaders(assertSession(session)), Accept: "application/json" }
   let payload
   if (body !== undefined) headers["Content-Type"] = "application/json"
   if (body !== undefined) payload = JSON.stringify(body)
 
+  const attempts = retryDns ? [null, configuredProxy() || null] : [null]
   let res
-  try {
-    res = await fetcher(`${INTEGRATION_BASE}${pathAndQuery}`, {
-      method,
-      headers,
-      ...(payload === undefined ? {} : { body: payload }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    })
-  } catch (error) {
-    throw networkError(what, error)
+  for (let i = 0; i < attempts.length; i++) {
+    const proxy = attempts[i]
+    try {
+      res = await fetcher(`${INTEGRATION_BASE}${pathAndQuery}`, {
+        method,
+        headers,
+        ...(payload === undefined ? {} : { body: payload }),
+        ...(proxy ? { proxy } : {}),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      })
+      break
+    } catch (error) {
+      if (i === attempts.length - 1 || !isConnectionLayerFailure(error)) throw networkError(what, error)
+      await sleep(250, undefined)
+    }
   }
 
   const json = await readJson(res)
@@ -120,15 +137,45 @@ function httpError(status, message, code) {
  */
 function networkError(what, error) {
   const detail = String(error?.message ?? error)
+  const cause = error?.cause?.code ? ` · ${error.cause.code}` : ""
   const timedOut =
     error?.name === "TimeoutError" || error?.name === "AbortError" || error?.code === "ABORT_ERR"
   return timedOut
     ? httpError(
         504,
-        `${what}超时：${REQUEST_TIMEOUT_MS / 1000} 秒内没有响应（${detail}）`,
+        `${what}超时：${REQUEST_TIMEOUT_MS / 1000} 秒内没有响应（${detail}${cause}）`,
         ERROR_CODES.upstreamTimeout,
       )
-    : httpError(503, `${what}连不上上游（${detail}）`, ERROR_CODES.upstreamUnavailable)
+    : httpError(503, `${what}连不上上游（${detail}${cause}）`, ERROR_CODES.upstreamUnavailable)
+}
+
+/**
+ * 这是不是「连接层失败」（DNS 解析 / 拒绝连接 / 连接被重置）——
+ * 特征是**返回极快**且**几秒后会自愈**，有界重试一次几乎无代价。
+ *
+ * ⚠ 超时（TimeoutError / AbortError）**不重试**：超时说明请求已经出去等了一轮，
+ *   重试等于把耗时翻倍；而 ENOTFOUND 这类是毫秒级失败，重试才有意义。
+ *   fetch 的 `cause` 链里才有真正的 code（Bun/undici 的 Error 本体不带 code）。
+ */
+export { isConnectionLayerFailure } from "./resilience.mjs"
+
+/** 可被打断的等待（retryDns 用；无 signal 时纯延时）。 */
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error("aborted"))
+      return
+    }
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new Error("aborted"))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.("abort", onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener?.("abort", onAbort, { once: true })
+  })
 }
 
 async function readJson(res) {
@@ -152,7 +199,7 @@ async function readJson(res) {
  * 注意它**不回 dailyQuota**（实测），所以占比还得靠凭据里的 quota 或流水推导。
  */
 export async function fetchBalances(session, fetcher = fetch) {
-  const data = await tokenRequest("GET", "/api/v1/points/balance", session, undefined, "积分查询", fetcher)
+  const data = await tokenRequest("GET", "/api/v1/points/balance", session, undefined, "积分查询", fetcher, true)
   const permanent = readNum(data.balance)
   // balance 是核心字段：读不到说明形状变了，**不编造成 0**
   if (permanent === undefined) return null
@@ -172,12 +219,12 @@ export async function fetchTeamIdentity(session, fetcher = fetch) {
 
 /** 成员资格与当前身份分开读取；个人模式下仍可有已加入的团队。 */
 export async function fetchTeamContext(session, fetcher = fetch) {
-  return tokenRequest("GET", "/api/v1/user/identity", session, undefined, "团队身份查询", fetcher)
+  return tokenRequest("GET", "/api/v1/user/identity", session, undefined, "团队身份查询", fetcher, true)
 }
 
 /** 团队共享余额与当前成员的每日额度；只读，不切换团队。 */
 export async function fetchTeamBalances(session, fetcher = fetch) {
-  return tokenRequest("GET", "/api/v1/team-points/balance", session, undefined, "团队积分查询", fetcher)
+  return tokenRequest("GET", "/api/v1/team-points/balance", session, undefined, "团队积分查询", fetcher, true)
 }
 
 /** 只用于用户选择身份时；空 teamId 切个人，非空选择已加入的团队。 */
@@ -207,6 +254,7 @@ export async function fetchDailyLedger(session, cycleDate, fetcher = fetch) {
       undefined,
       "积分流水查询",
       fetcher,
+      true,
     )
     const list = Array.isArray(data?.list) ? data.list : []
     rows = rows.concat(list)
@@ -371,13 +419,23 @@ function pickMsgid(payload) {
   return ""
 }
 
-async function rawGet(url, headers, fetcher) {
-  try {
-    const res = await fetcher(url, { method: "GET", headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
-    const body = await res.json().catch(() => null)
-    return { ok: res.ok, status: res.status, body }
-  } catch {
-    return null
+async function rawGet(url, headers, fetcher, retryDns = true) {
+  const attempts = retryDns ? [null, configuredProxy() || null] : [null]
+  for (let i = 0; i < attempts.length; i++) {
+    const proxy = attempts[i]
+    try {
+      const res = await fetcher(url, {
+        method: "GET",
+        headers,
+        ...(proxy ? { proxy } : {}),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      })
+      const body = await res.json().catch(() => null)
+      return { ok: res.ok, status: res.status, body }
+    } catch (error) {
+      if (i === attempts.length - 1 || !isConnectionLayerFailure(error)) return null
+      await sleep(250, undefined)
+    }
   }
 }
 
@@ -394,7 +452,7 @@ export { looksLikeInsufficientPoints, AUTH_ERROR_CODES, readNum2 as readNumOr }
  * ⚠ 不要在 usage 的热路径上调它（另一个端点 + 会频繁刷新）。
  */
 export async function fetchOnboarding(session, fetcher = fetch) {
-  const data = await tokenRequest("GET", "/api/v1/onboarding/tasks", session, undefined, "新手任务查询", fetcher)
+  const data = await tokenRequest("GET", "/api/v1/onboarding/tasks", session, undefined, "新手任务查询", fetcher, true)
   return {
     tasks: _pure.normalizeTasks(data?.tasks),
     earned: readNum(data?.earned) ?? _pure.earnedPoints(_pure.normalizeTasks(data?.tasks)),
@@ -469,7 +527,7 @@ export async function claimAllTasks(session, tasks, fetcher = fetch) {
 
 /** 查自己的邀请码（只读）。多个码时优先 `status === "active"`。 */
 export async function fetchInviteCodes(session, fetcher = fetch) {
-  const data = await tokenRequest("GET", "/api/v1/invitation-codes", session, undefined, "邀请码查询", fetcher)
+  const data = await tokenRequest("GET", "/api/v1/invitation-codes", session, undefined, "邀请码查询", fetcher, true)
   const list = Array.isArray(data?.list) ? data.list : []
   return list
     .map((x) => ({
@@ -483,7 +541,7 @@ export async function fetchInviteCodes(session, fetcher = fetch) {
 
 /** 本账号是否已经用过邀请码（只读）。**用过就不能再用**（客户端文案：兑换一次）。 */
 export async function fetchActivation(session, fetcher = fetch) {
-  const data = await tokenRequest("GET", "/api/v1/points/activation", session, undefined, "邀请状态查询", fetcher)
+  const data = await tokenRequest("GET", "/api/v1/points/activation", session, undefined, "邀请状态查询", fetcher, true)
   return { activated: data?.activated === true }
 }
 
