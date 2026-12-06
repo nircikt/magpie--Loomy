@@ -3,6 +3,18 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.0 — 2026-12-07
+
+**按输入 token 省积分：请求体无损去重（默认开）**
+
+- 实测（2026-12-07，DeepSeek-V4.1-Flash）：Loomy **按输入 token** 计积分 —— 25 token → 1 分、
+  19,829 token（32k 字符）→ 5 分（≈每 4k token 1 分），响应里直接带 points_consumed；
+  流水 debit 行 pointsActual 逐笔可对。网关 OpenAI 兼容、**无会话记忆** → 历史必须全量携带。
+- 新增 src/body-slim.mjs：折叠**逐字节相同**的重复消息（相邻重复 / 重复 system /
+  整段重复粘贴，即 magpie#3654「一份历史装两份」），删的是纯重复、不丢信息；
+  <1KB 请求走快路径不解析。chatFetch 在剥离官方 soul prompt 之后串入。
+- 插件选项 ody_dedupe（默认开）：旧宿主不显示选项、行为不变；显式关 = alse。
+- 测试：	ests/body-slim.test.mjs 8 例；全套 214 例通过。
 ## 0.2.1 — 2026-12-06
 
 **宿主内 DNS 间歇性 ENOTFOUND 不再导致「整片报错 + 高频重试」**

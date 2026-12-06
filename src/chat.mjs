@@ -27,6 +27,7 @@
 import { _pure } from "./pure.mjs"
 import { CHAT_TIMEOUT_MS, CLIENT_UA, ERROR_CODES, configuredProxy } from "./constants.mjs"
 import { stripOfficialSoulPrompt } from "./prompt.mjs"
+import { slimChatBody } from "./body-slim.mjs"
 import { chatTracingHeaders } from "./tracing.mjs"
 import { exhausted } from "./usage.mjs"
 import {
@@ -43,7 +44,7 @@ import {
 
 const { businessCode, isAuthErrorCode, prefersTagFormat, rewriteImagesToTags } = _pure
 
-export async function chatFetch({ input, init, credential, session, usageValue, fetcher = fetch }) {
+export async function chatFetch({ input, init, credential, session, usageValue, dedupe = false, fetcher = fetch }) {
   const request = input instanceof Request ? new Request(input, init) : null
   const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : (request?.url ?? "")
 
@@ -88,6 +89,13 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
   if (bodyText) {
     const stripped = stripOfficialSoulPrompt(bodyText)
     if (stripped) bodyText = stripped.body
+  }
+
+  // 无损瘦身（默认开）：只折叠逐字节相同的重复消息，删的是纯重复、不丢信息。
+  // Loomy 按输入 token 计分，magpie#3654 的「一份历史装两份」在这里是双倍扣分。
+  if (dedupe && bodyText) {
+    const slimmed = slimChatBody(bodyText)
+    if (slimmed !== null) bodyText = slimmed
   }
 
   // ② 发送前预改写：已知不吃 `image_url` 的模型直接按标记形态发（省掉一次 400）

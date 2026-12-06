@@ -249,7 +249,19 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
       provider: PROVIDER,
       icon: ICON,
       maxConcurrency: 4,
-      get options() { return teamMode?.options() ?? [] },
+      get options() {
+        // 旧宿主（没有 magpie 选项通道）不显示任何选项 —— 与「隐藏设置」的既有语义一致。
+        if (!magpie?.option) return []
+        return [
+          ...(teamMode?.options() ?? []),
+          {
+            key: "body_dedupe",
+            label: "请求体无损去重",
+            description: "（默认开）只折叠逐字节相同的重复消息（相邻重复 / 重复 system / 整段重复粘贴），删的是纯重复、不丢信息。Loomy 按输入 token 计积分。",
+            default: true,
+          },
+        ]
+      },
       // Loomy 没有续期接口；这个值只影响 magpie 何时「尝试」续期，
       // 而 refresh 恒返回 undefined，所以不会真的去续。
       refreshLead: 60_000,
@@ -365,12 +377,20 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
             // ⚠ 热路径**只读缓存**，一个额外请求都不发（见 `usage.mjs` 的 `hotUsage`）：
             //   以前这里会顺手拉余额、乃至翻最多 6 页流水，既拖慢首字，也自己给自己加限流。
             const usageValue = hotUsage(current)
+            // 无损去重：默认开；显式关（插件选项 body_dedupe=false）才不做。
+            let dedupe = true
+            try {
+              if (magpie?.option?.(PROVIDER, "body_dedupe") === false) dedupe = false
+            } catch {
+              // 选项读失败按默认开（无损变换，开着是安全的一侧）
+            }
             return chatFetch({
               input,
               init,
               credential: current,
               session: current.session,
               usageValue,
+              dedupe,
             })
           },
         }
