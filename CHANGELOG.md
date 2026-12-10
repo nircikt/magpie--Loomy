@@ -3,6 +3,12 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.7 — 2026-12-11
+
+第七轮全面自检（hardening / SSE 看门狗中段 / api 登录流 / index auth 方法）。1 个健壮性 bug 修复，有回归锁：
+
+- **修复短信登录在网络失败时抛异常**：SMS `authorize` 注释明示「不许抛异常」（抛出去 magpie 只给一次无说明的失败），`normalizePhone` 包了 try/catch，但 `sendSmsCode` 与 callback 里的 `loginBySmsCode` 没包 —— 网络抖动 / 上游限流 / 验证码错误时直接抛，用户拿不到原因。现在两处都收成 `{type:"failed", error}`（消息已脱敏）。实测合法手机号 + 连接失败：修复前抛 `发送验证码连不上上游`，修复后返回 `failed` 带该原因。hardening 白名单/redact、SSE 看门狗、api body 处理（无 Request 构造）、pure 登录/邀请函数均复核无缺陷。
+
 ## 0.3.6 — 2026-12-11
 
 第六/七轮全面自检 + 用户报告「会话切换到 Loomy 没接住上下文」的根因修复。3 个 bug，均有复现、前后对照与回归锁：
