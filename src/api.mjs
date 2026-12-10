@@ -340,9 +340,18 @@ export async function claimDailyQuota(session, options = {}) {
 // ════════════════════════════════════════════════════════════════════
 
 export async function fetchModels(session, fetcher = fetch) {
-  const json = await rawGet(`${INTEGRATION_BASE}/api/v1/models`, integrationHeaders(assertSession(session)), fetcher)
-  if (json === null || !json.ok) throw httpError(502, `模型目录查询失败${json?.message ? `：${json.message}` : ""}`)
-  const models = parseModels(json.body)
+  const res = await rawGet(`${INTEGRATION_BASE}/api/v1/models`, integrationHeaders(assertSession(session)), fetcher)
+  // 连不上 / 超时：按 R8 归 503/504，绝不落 502（502 = 上游给了明确错误体，宿主不换号）。
+  if (res.error) throw networkError("模型目录查询", res.error)
+  if (!res.ok) throw httpError(res.status, `模型目录查询返回 HTTP ${res.status}`)
+  // ⚠ 上游鉴权失效是 **HTTP 200 + 信封 code**（2026-12-11 实测 /models 回
+  //   `200 {"code":"100002","desc":"缺少 token","data":{}}`；成功响应反而没有 code 字段）。
+  //   只判 res.ok 会把失效当成「目录为空」抛 502、且不标 signIn:expired ——
+  //   账号永远不被标记、错误文案还误导。与 tokenRequest 同一判据：解 body 归一。
+  if (isAuthErrorCode(businessCode(res.body))) {
+    throw signInExpired(`模型目录查询：${businessMessage(res.body) || "登录已失效，请重新登录"}`)
+  }
+  const models = parseModels(res.body)
   if (!models.length) throw httpError(502, "Loomy 模型目录为空或格式不认识")
   return models
 }
@@ -439,12 +448,16 @@ async function rawGet(url, headers, fetcher, retryDns = true) {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })
       const body = await res.json().catch(() => null)
-      return { ok: res.ok, status: res.status, body }
+      return { ok: res.ok, status: res.status, body, error: null }
     } catch (error) {
-      if (i === attempts.length - 1 || !isConnectionLayerFailure(error)) return null
+      // 把真实错误交回调用方分类（超时→504 / 断连→503），不再吞成 null 让上层误判 502。
+      if (i === attempts.length - 1 || !isConnectionLayerFailure(error)) {
+        return { ok: false, status: 0, body: null, error }
+      }
       await sleep(250, undefined)
     }
   }
+  return { ok: false, status: 0, body: null, error: null }
 }
 
 export { looksLikeInsufficientPoints, AUTH_ERROR_CODES, readNum2 as readNumOr }
@@ -550,7 +563,12 @@ export async function fetchInviteCodes(session, fetcher = fetch) {
 /** 本账号是否已经用过邀请码（只读）。**用过就不能再用**（客户端文案：兑换一次）。 */
 export async function fetchActivation(session, fetcher = fetch) {
   const data = await tokenRequest("GET", "/api/v1/points/activation", session, undefined, "邀请状态查询", fetcher, true)
-  return { activated: data?.activated === true }
+  return {
+    activated: data?.activated === true,
+    // index.pickInviteFor 读它做「别绑回已邀请过我的那个码」的防御分支；丢了就恒 undefined。
+    appliedInvitationCode:
+      typeof data?.appliedInvitationCode === "string" ? data.appliedInvitationCode.trim() : undefined,
+  }
 }
 
 /**

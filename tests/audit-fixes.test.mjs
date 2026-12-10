@@ -10,6 +10,7 @@ import { LoomyAuthPlugin, _internal } from "../index.mjs"
 const { credentialOf } = _internal.pure
 import { staticModels, liveModels, parseModels } from "../src/models.mjs"
 import { ALLOWED_HOSTS, assertUpstream } from "../src/hardening.mjs"
+import { fetchModels, fetchActivation } from "../src/api.mjs"
 
 const NEW_DATED = "deepseek-v4.1-flash-1017"
 const OLD_DATED = "deepseek-v4-flash-1017"
@@ -225,4 +226,46 @@ test("重建 Response 时必须摘掉 gzip 头与压缩长度（否则下游读�
   assert.equal(res.headers.get("content-encoding"), null, "解压后的 body 不许再挂 gzip 头")
   assert.equal(res.headers.get("content-length"), null, "压缩长度对解压后的 body 不成立")
   assert.deepEqual(await res.json(), { ok: true })
+})
+
+// ── 2026-12-11 第四轮自检：/models 鉴权失效是 200+信封 code，必须归一 ──
+// 实测：无效 session 打 GET /api/v1/models → http=200 {"code":"100002","data":{}}；
+// 成功响应反而没有 code 字段。fetchModels 以前只判 res.ok，把失效误报成 502「目录为空」
+// 且不标 signIn:expired → index.models 判 expired=false → 账号永远不被标记。
+const AUTH_FAIL_ENVELOPE = { code: "100002", desc: "缺少 token", data: {} }
+const envelopeFetcher = (payload, status = 200) => async () =>
+  new Response(JSON.stringify(payload), { status, headers: { "Content-Type": "application/json" } })
+
+test("fetchModels 遇 200+100002 必须抛 signIn:expired/401，而不是 502「目录为空」", async () => {
+  await assert.rejects(
+    () => fetchModels("a".repeat(32), envelopeFetcher(AUTH_FAIL_ENVELOPE)),
+    (e) => e.signIn === "expired" && e.status === 401,
+  )
+})
+
+test("liveModels 同形态 → index.models 的 expired 判据成立（账号会被标记重登）", async () => {
+  await assert.rejects(
+    () => liveModels("a".repeat(32), staticModels(), envelopeFetcher(AUTH_FAIL_ENVELOPE)),
+    (e) => e?.signIn === "expired" || e?.status === 401,
+  )
+})
+
+test("fetchModels 成功响应没有 code 字段时照常解析（不误判鉴权）", async () => {
+  const rows = [{ id: "Hy4-Flash", name: "Hy4 Flash", type: "chat", context_length: 1_000_000,
+    capabilities: { input_modalities: ["text", "image"], output_modalities: ["text"] } }]
+  const models = await fetchModels("a".repeat(32), envelopeFetcher({ object: "list", data: rows }))
+  assert.ok(models.some((m) => m.id === "Hy4-Flash"))
+})
+
+test("fetchModels 连接层失败归 503、超时归 504，绝不落 502（R8）", async () => {
+  const dnsFail = async () => { throw Object.assign(new Error("getaddrinfo ENOTFOUND"), { cause: { code: "ENOTFOUND" } }) }
+  await assert.rejects(() => fetchModels("a".repeat(32), dnsFail), (e) => e.status === 503)
+  const timeout = async () => { throw Object.assign(new Error("timed out"), { name: "TimeoutError" }) }
+  await assert.rejects(() => fetchModels("a".repeat(32), timeout), (e) => e.status === 504)
+})
+
+test("fetchActivation 回传 appliedInvitationCode（pickInviteFor 的防御分支不再是死代码）", async () => {
+  const st = await fetchActivation("a".repeat(32), envelopeFetcher({ code: "000000", data: { activated: false, appliedInvitationCode: "ABC123" } }))
+  assert.equal(st.activated, false)
+  assert.equal(st.appliedInvitationCode, "ABC123")
 })
