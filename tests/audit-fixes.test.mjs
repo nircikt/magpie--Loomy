@@ -10,7 +10,7 @@ import { LoomyAuthPlugin, _internal } from "../index.mjs"
 const { credentialOf } = _internal.pure
 import { staticModels, liveModels, parseModels } from "../src/models.mjs"
 import { ALLOWED_HOSTS, assertUpstream } from "../src/hardening.mjs"
-import { fetchModels, fetchActivation } from "../src/api.mjs"
+import { fetchModels, fetchActivation, fetchBalances } from "../src/api.mjs"
 
 const NEW_DATED = "deepseek-v4.1-flash-1017"
 const OLD_DATED = "deepseek-v4-flash-1017"
@@ -268,4 +268,36 @@ test("fetchActivation 回传 appliedInvitationCode（pickInviteFor 的防御分�
   const st = await fetchActivation("a".repeat(32), envelopeFetcher({ code: "000000", data: { activated: false, appliedInvitationCode: "ABC123" } }))
   assert.equal(st.activated, false)
   assert.equal(st.appliedInvitationCode, "ABC123")
+})
+
+// ── 2026-12-11 第五轮自检：null/空串是「厂商没给」不是 0（Number(null)===0 陷阱）──
+// readNum/num 以前把 null/"" 读成 0，击穿 fetchBalances 的守卫与 total 兜底，
+// 会把仍有余额的号误判「积分已耗尽」。真实端点当前回 Int64，但 null 是 JSON 常见缺失表示。
+const { windowsOf } = _internal.pure
+const R5_NOW = Date.parse("2026-12-11T10:00:00Z") // 北京 18:00 → cycleDate 2026-12-11
+
+test("fetchBalances: availableBalance=null 但 daily>0 → total 兜底 permanent+daily，不误判耗尽", async () => {
+  const pools = await fetchBalances("a".repeat(32), envelopeFetcher({ code: "000000", data: { balance: 5000, dailyBalance: 4014, availableBalance: null } }))
+  assert.equal(pools.permanent, 5000)
+  assert.equal(pools.daily, 4014)
+  assert.equal(pools.total, 9014, "total 必须是 5000+4014，而不是被 null 读成的 0")
+})
+
+test("fetchBalances: balance=null → permanent===undefined 守卫触发，返回 null（读数异常路径）", async () => {
+  assert.equal(await fetchBalances("a".repeat(32), envelopeFetcher({ code: "000000", data: { balance: null, dailyBalance: 4014, availableBalance: 4014 } })), null)
+})
+
+test("fetchBalances: 真实 0 余额仍判耗尽（修复只动 null/空串，不动真 0）", async () => {
+  const pools = await fetchBalances("a".repeat(32), envelopeFetcher({ code: "000000", data: { balance: 0, dailyBalance: 0, availableBalance: 0 } }))
+  assert.equal(pools.total, 0)
+})
+
+test("windowsOf: total=null 但 daily>0 → 用 permanent+daily 兜底，不画耗尽窗口", () => {
+  const w = windowsOf({ permanent: 0, daily: 4014, total: null }, { known: false }, R5_NOW)
+  assert.ok(!w.some((x) => x.used === 100), "有余额不应误判耗尽")
+})
+
+test("windowsOf: consumed=null 且 known=true → 用 ceiling-daily 推消耗，不误报满额", () => {
+  const w = windowsOf({ permanent: 0, daily: 4014, total: 4014 }, { value: 5000, consumed: null, cycleDate: "2026-12-11", known: true }, R5_NOW)
+  assert.equal(w.find((x) => x.name === "今日积分").used, 19.72) // 986/5000，而非 0
 })

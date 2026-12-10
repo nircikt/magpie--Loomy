@@ -3,6 +3,13 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.5 — 2026-12-11
+
+第五轮全面自检（新角度：日期数学边界 / 对抗输入 / 数值缺失语义）。1 个健壮性 bug 修复，有回归锁：
+
+- **修复「厂商没给」被当成 0 导致误判耗尽**：`readNum`/`num` 以前把 JSON `null` 与空串读成 `0`（`Number(null)===0`），击穿了 `fetchBalances` 的 `permanent===undefined` 守卫和 `total ?? permanent+daily` 兜底 —— 一旦上游对 `availableBalance`/`balance` 回 `null`（新号、团队号或字段变动时可能出现），仍有余额的号会被画成「积分已耗尽」沉底，或把 `consumed=null` 误报成满额。现在 `null`/`undefined`/空串一律按「缺失」处理，让守卫与兜底按设计生效；真实数字（含真 0）行为不变。实测真实端点当前回 Int64（14197/3767/17964）不受影响。
+- 日期数学（北京业务日 / 重置时刻永不返回过去 / 跨日 quota 作废）、模型解析（过滤 image/video、字符串上下文转数）、图片标记改写（http 图不动、dataURI 才改）、倍率/免费判定均经对抗探针复核，无缺陷���
+
 ## 0.3.4 — 2026-12-11
 
 第四轮全面自检（逐文件读完全部 16 个源码模块）。2 个缺陷修复，均有回归锁与真实上游验证：
