@@ -85,8 +85,11 @@ curl -s "https://usemagpie.ai/api/latest?channel=stable" | grep -o '"version":"[
 团队上限不能写回个人 `dailyQuota`。详见 internals「团队身份、共享池与成员每日额度」。
 
 ```bash
-# 合规检查（脚手架里的脚本，指到本仓库）
-node ../magpie-plugin-scaffold/scripts/check.mjs .
+# 契约/形状/安全自检（已内置本仓库，不再依赖外部脚手架）
+node --test tests/*.test.mjs
+
+# UA 合规检查
+node scripts/check-ua.mjs .
 
 # 语义测试（usage / 签到 outcome 那几条规则在这儿锁着）
 node tests/semantics.test.mjs
@@ -109,8 +112,9 @@ git tag v0.1.16 && git push origin v0.1.16
 **门 1 · 代码交付**
 
 ```
-□ node ../magpie-plugin-scaffold/scripts/check.mjs . 退出码 = 0
+□ node --test tests/*.test.mjs 退出码 = 0（契约/形状/安全断言已内置本仓库）
 □ node tests/semantics.test.mjs 全绿（usage 语义不能靠眼睛看）
+□ node scripts/check-ua.mjs . 退出码 = 0
 □ CHECKLIST.md 的 A 表全勾
 ```
 

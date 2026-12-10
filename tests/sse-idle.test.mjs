@@ -1,7 +1,9 @@
 // SSE 空闲看门狗回归锁（2026-12-10 自检补）：
 //    - 真实 data: 持续到达时不被误杀
 //    - 首字后只有 keepalive（无新 data）→ 按时中断，不等 300s 总超时
+//    - SSE 头已到但零 data:（只 keepalive）→ 首帧看门狗也要按时中断（C4 盲区）
 process.env.LOOMY_SSE_IDLE_MS = "120"
+process.env.LOOMY_SSE_FIRST_MS = "120"
 const { chatFetch } = await import("../src/chat.mjs")
 const test = (await import("node:test")).test
 const assert = (await import("node:assert/strict")).default
@@ -49,6 +51,23 @@ test("首字后只有 keepalive、无新 data: → 空闲看门狗中断流", as
   const response = await chatFetch({
     ...base,
     fetcher: sseFetcher(["data: first\n\n", ": keepalive\n\n", ": keepalive\n\n"], false),
+  })
+  const reader = response.body.getReader()
+  await assert.rejects(
+    (async () => {
+      while (true) {
+        const { done } = await reader.read()
+        if (done) break
+      }
+    })(),
+    /空闲超时/,
+  )
+})
+
+test("SSE 头已到但零 data:（只 keepalive）→ 首帧看门狗中断流", async () => {
+  const response = await chatFetch({
+    ...base,
+    fetcher: sseFetcher([": keepalive\n\n", ": keepalive\n\n", ": keepalive\n\n"], false),
   })
   const reader = response.body.getReader()
   await assert.rejects(

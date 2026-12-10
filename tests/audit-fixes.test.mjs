@@ -9,6 +9,7 @@ import assert from "node:assert/strict"
 import { LoomyAuthPlugin, _internal } from "../index.mjs"
 const { credentialOf } = _internal.pure
 import { staticModels, liveModels, parseModels } from "../src/models.mjs"
+import { ALLOWED_HOSTS, assertUpstream } from "../src/hardening.mjs"
 
 const NEW_DATED = "deepseek-v4.1-flash-1017"
 const OLD_DATED = "deepseek-v4-flash-1017"
@@ -107,4 +108,85 @@ test("错误出口的 message 过脱敏（session 不原样回显）", async () 
   })
   const text = await res.text()
   assert.equal(text.includes(SESSION), false, `错误体里还有 session：${text}`)
+})
+
+// ── 第二轮自检（2026-12-10 23:xx）修的 6 个 bug 的回归锁 ──────────────────
+
+test("白名单硬编码：即使环境变量指向恶意 host，assertUpstream 仍拒绝", () => {
+  // 0.3.1 曾加 allowedHosts() 从 LOOMY_*_BASE_URL 派生 host，推翻 docs/security.md §2
+  // 「硬编码不受环境变量影响」的承诺 → session 可被注入的环境变量外带。
+  process.env.LOOMY_POINTS_BASE_URL = "https://attacker.example"
+  process.env.LOOMY_ACCOUNT_BASE_URL = "https://attacker.example"
+  try {
+    assert.equal(ALLOWED_HOSTS.includes("attacker.example"), false)
+    assert.throws(() => assertUpstream("https://attacker.example/api"), /白名单/)
+    assert.equal(assertUpstream("https://loomyad.xunfei.cn/api").hostname, "loomyad.xunfei.cn")
+  } finally {
+    delete process.env.LOOMY_POINTS_BASE_URL
+    delete process.env.LOOMY_ACCOUNT_BASE_URL
+  }
+})
+
+test("本地额度闸 429 文案同时命中 creditWords 与 brokeWords（不被网关指数重试）", async () => {
+  const { chatFetch } = await import("../src/chat.mjs")
+  const fetcher = async () => { throw new Error("本地闸不该发请求") }
+  const res = await chatFetch({
+    input: "https://loomyad.xunfei.cn/api/v1/chat/completions",
+    init: { method: "POST", headers: {}, body: JSON.stringify({ model: "x", messages: [] }) },
+    credential: { session: "a".repeat(32) }, session: "a".repeat(32),
+    usageValue: { balance: 0, dailyBalance: 0, dailyQuota: 5000, dailyConsumed: 5000,
+      windows: [{ used: 100, limit: 5000, amount: 0 }] },
+    dedupe: false, fetcher,
+  })
+  assert.equal(res.status, 429)
+  const body = await res.json()
+  const msg = body.error.message
+  assert.match(msg, /余额|充值|credit|balance/i, "缺 creditWords")
+  assert.match(msg, /不足|耗尽|欠费|exhausted/i, "缺 brokeWords")
+  assert.ok(res.headers.get("retry-after"), "缺 Retry-After")
+})
+
+test("auth 失效 200 信封里的 session 被脱敏", async () => {
+  const { chatFetch } = await import("../src/chat.mjs")
+  const SESSION = "c".repeat(32)
+  const fetcher = async () => new Response(JSON.stringify({
+    code: "100002", desc: `登录失效 session=${SESSION}`,
+  }), { status: 200, headers: { "Content-Type": "application/json" } })
+  const res = await chatFetch({
+    input: "https://loomyad.xunfei.cn/api/v1/chat/completions",
+    init: { method: "POST", headers: {}, body: JSON.stringify({ model: "x", messages: [{ role: "user", content: "hi" }] }) },
+    credential: { session: SESSION }, session: SESSION,
+    usageValue: undefined, dedupe: false, fetcher,
+  })
+  const text = await res.text()
+  assert.equal(res.headers.get("x-magpie-sign-in"), "expired")
+  assert.equal(text.includes(SESSION), false)
+})
+
+test("too-long 错误体里的 session 被脱敏", async () => {
+  const { chatFetch } = await import("../src/chat.mjs")
+  const SESSION = "d".repeat(32)
+  const fetcher = async () => new Response(JSON.stringify({
+    error: { message: `内容太长了 session=${SESSION}`, type: "invalid_request_error" },
+  }), { status: 400, headers: { "Content-Type": "application/json" } })
+  const res = await chatFetch({
+    input: "https://loomyad.xunfei.cn/api/v1/chat/completions",
+    init: { method: "POST", headers: {}, body: JSON.stringify({ model: "x", messages: [{ role: "user", content: "a".repeat(100) }] }) },
+    credential: { session: SESSION }, session: SESSION,
+    usageValue: undefined, dedupe: false, fetcher,
+  })
+  const text = await res.text()
+  assert.equal(text.includes(SESSION), false)
+})
+
+test("free 不继承静态表：上游展示名不含「免费」时即使静态表 free=true 也判 false", async () => {
+  // 强行继承旧 free=true 会让已涨价模型被 Free-first 路由白烧积分
+  const rows = [{
+    id: "spark-x", name: "Spark X 正式版", type: "chat",
+    context_length: 1_000_000,
+    capabilities: { input_modalities: ["text"], output_modalities: ["text"] },
+  }]
+  const m = await liveModels("S-free", staticModels(), catalogFetcher(rows))
+  assert.equal(staticModels()["spark-x"]?.free, true, "前置：静态表该条是 free")
+  assert.equal(m["spark-x"].free, false, "上游未声明免费 → 不继承静态表的 free=true")
 })

@@ -1,7 +1,8 @@
 # CHECKLIST —— 两张表，两个交付门
 
-> 给 `magpie-plugin-loomy-auth`。`scripts/check.mjs`（在脚手架仓库里）只查**能自动查的那部分**；
-> 下面这些查不到，但漏了照样出事，而且通常**不报错**。
+> 给 `magpie-plugin-loomy-auth`。契约自检已内置在本仓库：`node --test tests/*.test.mjs`
+> 覆盖 export 形状 / 模型契约 / 白名单 / 脱敏 / 凭据；`node scripts/check-ua.mjs .`
+> 查 UA。下面这些自动检查查不到，但漏了照样出事，而且通常**不报错**。
 >
 > 逐条勾，勾不上就是还没好。
 
@@ -57,7 +58,9 @@
 □ 12. node tests/semantics.test.mjs 全绿
       判据：usage 与 outcome 的语义锁没被破坏
 
-□ 13. node ../magpie-plugin-scaffold/scripts/check.mjs . 退出码 = 0
+□ 13. node --test tests/*.test.mjs 退出码 = 0（契约/形状/安全断言已内置，不再依赖外部脚手架）
+       判据：全部用例绿；其中 security.test.mjs / audit-fixes.test.mjs / mount.test.mjs
+             是 manifest/白名单/脱敏/导出形状的自动断言层
 
 □ 14. 出站 User-Agent 是官方客户端 UA，不是我们自己的产品名
       判据：node scripts/check-ua.mjs . 退出码 = 0；

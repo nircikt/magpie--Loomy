@@ -64,9 +64,13 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
       429,
       {
         error: {
+          // 429 文案必须同时命中 magpie 网关的 creditWords（余额/充值/credit）与
+          // brokeWords（余额不足/欠费/耗尽）：retry-after 头对网关分类无效，
+          // 它只看 body 文案决定 failRate 与 again。漏了命中词会把这个已知没额度的号
+          // 指数退避重试 30–50s（skill A3 / N5）。
           message: usageValue._team
-            ? "Loomy 团队积分或今日团队额度已耗尽，请等待额度恢复或切换账号"
-            : "Loomy 积分已耗尽（今日额度与永久积分均为 0），请签到或更换账号",
+            ? "Loomy 团队积分余额不足、今日团队额度已耗尽，请充值或更换账号后重试"
+            : "Loomy 积分余额不足（今日额度与永久积分均已耗尽），请充值、签到或更换账号",
           type: "rate_limit_error",
           code: ERROR_CODES.rateLimited,
           status: 429,
@@ -228,7 +232,7 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
     const outOfAttempts = attempt + 1 >= BUSY_ATTEMPTS
     const outOfBudget = nextWait > BUSY_MAX_WAIT_MS || spentBackoffMs + nextWait > BUSY_BUDGET_MS
     if (outOfAttempts || outOfBudget) {
-      return busyGiveUp(text, response, busyRetries + 1)
+      return await busyGiveUp(text, response, busyRetries + 1)
     }
     spentBackoffMs += nextWait
     busyRetries += 1
@@ -265,7 +269,11 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
     if (payload !== null && isAuthErrorCode(businessCode(payload))) {
       const headers = new Headers(response.headers)
       headers.set("X-Magpie-Sign-In", "expired")
-      return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+      headers.delete("content-length")
+      headers.delete("content-encoding")
+      // 错误信封可能把请求头回声进 message → 脱敏后再交回（docs/security.md §1）
+      const safeText = redact(await response.clone().text().catch(() => ""))
+      return new Response(safeText, { status: response.status, statusText: response.statusText, headers })
     }
   }
 
@@ -299,6 +307,7 @@ async function redactErrorResponse(response) {
     if (safe === text) return response
     const headers = new Headers(response.headers)
     headers.delete("content-length")
+    headers.delete("content-encoding") // fetch 已解压，保留会让下游再解一次失败
     return new Response(safe, { status: response.status, statusText: response.statusText, headers })
   } catch {
     return response
@@ -307,6 +316,15 @@ async function redactErrorResponse(response) {
 
 /** SSE 流空闲阈值：收到第一个真实 data: 之后才开始计时，keepalive 不续期。 */
 const SSE_IDLE_TIMEOUT_MS = Math.max(50, Number(process.env.LOOMY_SSE_IDLE_MS) || 60_000)
+/**
+ * 首帧看门狗：SSE 头已到、但一个 data: 都没吐的挂死场景。
+ * 用比 idle 更长的宽限，避免误伤合法慢首字（上游偶发 12~144s 的慢响应）。
+ * 超过这个时间仍零 data: → 主动断流，不等 CHAT_TIMEOUT_MS 的 300s。
+ */
+const SSE_FIRST_TIMEOUT_MS = Math.max(
+  SSE_IDLE_TIMEOUT_MS,
+  Number(process.env.LOOMY_SSE_FIRST_MS) || 120_000,
+)
 
 /**
  * 给 SSE 响应套一个空闲看门狗，不改变数据内容（ReadableStream 透传）。
@@ -320,22 +338,26 @@ function withIdleWatchdog(response) {
   const decoder = new TextDecoder()
   const headers = new Headers(response.headers)
   headers.delete("content-length")
+  headers.delete("content-encoding") // fetch 已解压，保留会让下游再解一次失败
   let timer = null
   let carry = ""
   let closed = false
 
   const stream = new ReadableStream({
     start(controller) {
+      let sawFirstData = false
       const arm = () => {
         if (timer) clearTimeout(timer)
+        const limitMs = sawFirstData ? SSE_IDLE_TIMEOUT_MS : SSE_FIRST_TIMEOUT_MS
         timer = setTimeout(() => {
           if (closed) return
           closed = true
           try { reader.cancel() } catch { /* 已结束 */ }
-          try { controller.error(new Error(`Loomy 流空闲超时（${SSE_IDLE_TIMEOUT_MS / 1000}s 无新 data）`)) } catch { /* 已关闭 */ }
-        }, SSE_IDLE_TIMEOUT_MS)
+          try { controller.error(new Error(`Loomy 流空闲超时（${limitMs / 1000}s 无新 data）`)) } catch { /* 已关闭 */ }
+        }, limitMs)
       }
       const pump = async () => {
+        arm() // 首帧看门狗：SSE 头已到就计时，防止「只 keepalive、零 data」挂到 300s
         try {
           while (!closed) {
             const { done, value } = await reader.read()
@@ -345,6 +367,7 @@ function withIdleWatchdog(response) {
             // 跨 chunk 边界的 "da"+"ta:" 用 carry 兜住，避免漏判。
             if (/(^|\n)data:/.test(text)) {
               carry = ""
+              sawFirstData = true
               arm()
             } else {
               carry = text.slice(-32)
@@ -527,6 +550,8 @@ async function rewriteTooLongRefusal(response, requestChars = 0) {
   // 请求体远小于上限 ⇒ 这不是长度问题，是上游的瞬时错误（过载时它就这么说）
   const momentary = requestChars > 0 && requestChars < NOT_TOO_LONG_MAX_CHARS
   const rewritten = momentary ? text : text.replace(said, TOO_LONG_REWORDED)
+  // 上游错误体可能回声 session/手机号 → 脱敏后再交回（docs/security.md §1）
+  const safe = redact(rewritten)
   const outStatus = momentary ? 502 : status
   const headers = new Headers(response.headers)
   // body 长度变了，原来的长度/编码头不再成立
@@ -535,7 +560,7 @@ async function rewriteTooLongRefusal(response, requestChars = 0) {
   // 排障用：上游原本是几、我们判成了什么
   headers.set("x-loomy-vendor-status", String(status))
   if (momentary) headers.set("x-loomy-classified", "momentary")
-  return new Response(rewritten, { status: outStatus, statusText: response.statusText, headers })
+  return new Response(safe, { status: outStatus, statusText: response.statusText, headers })
 }
 
 function jsonResponse(status, payload, headers = {}) {
@@ -654,13 +679,24 @@ function vendorOutOfPoints(text, vendorStatus) {
  * · 上游本来就是 5xx ⇒ **原样**交回（宿主的判据一样，别编一个别的状态码）；
  * · 上游是 429「忙」  ⇒ 改成 **503 `upstream_unavailable`**（见文件顶部说明）。
  */
-function busyGiveUp(text, response, tries) {
+async function busyGiveUp(text, response, tries) {
   const said = upstreamSaid(text)
   const status = Number(response?.status)
   const headers = new Headers(response?.headers)
   headers.set("x-loomy-busy-retries", String(tries))
   if (status !== 429 && status !== 529) {
-    return new Response(response.body, {
+    // 5xx 原样透传状态码，但错误体仍要过脱敏（可能回声 session/手机号）
+    let body = response.body
+    try {
+      const raw = await response.clone().text()
+      const safe = redact(raw)
+      if (safe !== raw) {
+        headers.delete("content-length")
+        headers.delete("content-encoding")
+        body = safe
+      }
+    } catch { /* 读不到就原样透传 */ }
+    return new Response(body, {
       status: response.status,
       statusText: response.statusText,
       headers,
