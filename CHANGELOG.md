@@ -3,6 +3,29 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.3 — 2026-12-10
+
+第三轮全面自检（完整度审计：bug 清零度 / 功能覆盖度 / 效率 / 协议面）。3 个 bug 全部有回归锁：
+
+- **P1**：三处「重建 Response 复用上游 body」的地方没摘 `content-encoding` / `content-length`
+  （`withBusyRetryHeader`、`withImageRetryHeader`、`busyGiveUp` 的 5xx 分支）。实测（2026-12-10）
+  **fetch 自动解压后仍保留 `content-encoding: gzip` 与压缩后的 `content-length`**（gzip 体 47 字节、
+  解压后 28 字节，两个头原样留着）⇒ 忙重试成功后的 JSON 响应会被下游按旧长度读短、或按 gzip
+  再解一次而失败。SSE 路径侥幸被空闲看门狗的重建救回，非流式没有这层补救。三处统一先删两头再重建。
+- **P1**：上游鉴权失效回的是 **HTTP 200** + `{"code":"100002","desc":"登录已失效"}`（实测，
+  不是 401）。此前把 200 原样交回，只额外挂 `X-Magpie-Sign-In: expired` 头 —— 错误信封会被
+  当成模型回答喂给 agent（A1「错误吞成 200 正文」）。现改为 **401 + 保留该头**，与 `api.mjs`
+  的 `signInExpired` 一致，宿主据此标记账号并要求重新登录。
+- **P1**：SSE 首帧看门狗默认值 120s 会误杀合法慢首字。上游 1017 后端拥塞时首字实测 **12–150s**
+  （`docs/internals.md` 的 144 次采样），120s 阈值落在正常区间内。改为 **240s**：盖住实测最慢
+  150s，又比 `CHAT_TIMEOUT_MS` 的 300s 早兜底。仍可用 `LOOMY_SSE_FIRST_MS` 覆盖。
+
+审计同时确认的**功能缺口（未在本版实现，已记入待办）**：上游 12 个模型里有 3 个 `type:"image"`
+生图模型与 3 个 `output_modalities:["video"]` 视频模型，当前 `parseModels` 按 `type !== "chat"`
+与「output 无 text」两条规则把它们全部丢弃，用户拿不到生图/视频能力。实测 `POST /api/v1/images/generations`
+端点真实存在（当前账号返回 `406 当前账号暂不支持图片生成`，是套餐权限而非端点缺失），
+按 skill §P6 路线 B 可用 `capabilities.output` 声明后交给 magpie 归类。
+
 ## 0.3.2 — 2026-12-10
 
 第二轮全面自检（skill §8 的 62 项清单 + 对 0.3.1 diff 的回归审查）发现的 6 个 bug，全部有离线回归锁：

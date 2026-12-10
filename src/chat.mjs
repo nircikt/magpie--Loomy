@@ -267,13 +267,16 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
   if (contentType.includes("application/json")) {
     const payload = await response.clone().json().catch(() => null)
     if (payload !== null && isAuthErrorCode(businessCode(payload))) {
+      // 上游鉴权失效回的是 **200** + `{"code":"100002"}`（2026-12-10 实测，不是 401）。
+      // 原样交回 200 会把错误信封当成模型回答喂给 agent（A1 头号灾难），
+      // 必须换成 401 —— 宿主据此标记账号并要求重新登录，与 api.mjs 的 signInExpired 一致。
       const headers = new Headers(response.headers)
-      headers.set("X-Magpie-Sign-In", "expired")
+      headers.set("X-Magpie-Sign-In", "expired") // 双保险：宿主也读这个头
       headers.delete("content-length")
       headers.delete("content-encoding")
       // 错误信封可能把请求头回声进 message → 脱敏后再交回（docs/security.md §1）
       const safeText = redact(await response.clone().text().catch(() => ""))
-      return new Response(safeText, { status: response.status, statusText: response.statusText, headers })
+      return new Response(safeText, { status: 401, statusText: "Unauthorized", headers })
     }
   }
 
@@ -318,12 +321,13 @@ async function redactErrorResponse(response) {
 const SSE_IDLE_TIMEOUT_MS = Math.max(50, Number(process.env.LOOMY_SSE_IDLE_MS) || 60_000)
 /**
  * 首帧看门狗：SSE 头已到、但一个 data: 都没吐的挂死场景。
- * 用比 idle 更长的宽限，避免误伤合法慢首字（上游偶发 12~144s 的慢响应）。
- * 超过这个时间仍零 data: → 主动断流，不等 CHAT_TIMEOUT_MS 的 300s。
+ * 宽限必须盖住**实测合法慢首字**：上游 1017 后端拥塞时首字 12–150s
+ * （docs/internals.md §2026-11-20，144 次实测 5~52s，极端 150s），
+ * 设小了会把正常请求误判成挂死。240s > 150s 实测最慢，又比 300s 总超时早兜底。
  */
 const SSE_FIRST_TIMEOUT_MS = Math.max(
   SSE_IDLE_TIMEOUT_MS,
-  Number(process.env.LOOMY_SSE_FIRST_MS) || 120_000,
+  Number(process.env.LOOMY_SSE_FIRST_MS) || 240_000,
 )
 
 /**
@@ -467,6 +471,11 @@ const IMAGE_BASE64_OPEN = "<image_base64>"
 function withImageRetryHeader(response) {
   const headers = new Headers(response.headers)
   headers.set("x-loomy-image-retry", "1")
+  // fetch 已自动解压 body，但**保留** content-encoding 与压缩后的 content-length
+  // （2026-12-10 实测：gzip 响应经 fetch 后头仍是 gzip / 47，body 已是明文 28）。
+  // 重建 Response 时必须删掉这两个，否则下游按旧长度读、按 gzip 再解一次 → 截断或报错。
+  headers.delete("content-length")
+  headers.delete("content-encoding")
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 
@@ -684,17 +693,17 @@ async function busyGiveUp(text, response, tries) {
   const status = Number(response?.status)
   const headers = new Headers(response?.headers)
   headers.set("x-loomy-busy-retries", String(tries))
+  // 重建 Response 一律先摘掉这两个：fetch 解压后仍留着 gzip 头与压缩长度（实测见
+  // `withImageRetryHeader`），沿用会让下游读不够字节或二次解压失败。
+  headers.delete("content-length")
+  headers.delete("content-encoding")
   if (status !== 429 && status !== 529) {
     // 5xx 原样透传状态码，但错误体仍要过脱敏（可能回声 session/手机号）
     let body = response.body
     try {
       const raw = await response.clone().text()
       const safe = redact(raw)
-      if (safe !== raw) {
-        headers.delete("content-length")
-        headers.delete("content-encoding")
-        body = safe
-      }
+      if (safe !== raw) body = safe
     } catch { /* 读不到就原样透传 */ }
     return new Response(body, {
       status: response.status,
@@ -726,6 +735,10 @@ async function busyGiveUp(text, response, tries) {
 function withBusyRetryHeader(response, tries) {
   const headers = new Headers(response.headers)
   headers.set("x-loomy-busy-retries", String(tries))
+  // 同 withImageRetryHeader：复用上游 body 流时必须摘掉 gzip 头与压缩长度，
+  // 否则忙重试成功后的 JSON 响应会被下游按旧长度读短 / 二次解压失败。
+  headers.delete("content-length")
+  headers.delete("content-encoding")
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
 }
 

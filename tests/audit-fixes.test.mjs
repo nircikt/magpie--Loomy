@@ -146,11 +146,12 @@ test("本地额度闸 429 文案同时命中 creditWords 与 brokeWords（不被
   assert.ok(res.headers.get("retry-after"), "缺 Retry-After")
 })
 
-test("auth 失效 200 信封里的 session 被脱敏", async () => {
+test("auth 失效的 200 信封必须转成 401（否则错误体被当模型回答），且 session 被脱敏", async () => {
   const { chatFetch } = await import("../src/chat.mjs")
   const SESSION = "c".repeat(32)
+  // 2026-12-10 实测：上游鉴权失效回 200 + {"code":"100002"}
   const fetcher = async () => new Response(JSON.stringify({
-    code: "100002", desc: `登录失效 session=${SESSION}`,
+    code: "100002", desc: `登录已失效 session=${SESSION}`,
   }), { status: 200, headers: { "Content-Type": "application/json" } })
   const res = await chatFetch({
     input: "https://loomyad.xunfei.cn/api/v1/chat/completions",
@@ -159,6 +160,7 @@ test("auth 失效 200 信封里的 session 被脱敏", async () => {
     usageValue: undefined, dedupe: false, fetcher,
   })
   const text = await res.text()
+  assert.equal(res.status, 401, "A1：auth 失效不许以 200 交回，否则错误信封被当正文")
   assert.equal(res.headers.get("x-magpie-sign-in"), "expired")
   assert.equal(text.includes(SESSION), false)
 })
@@ -189,4 +191,38 @@ test("free 不继承静态表：上游展示名不含「免费」时即使静态
   const m = await liveModels("S-free", staticModels(), catalogFetcher(rows))
   assert.equal(staticModels()["spark-x"]?.free, true, "前置：静态表该条是 free")
   assert.equal(m["spark-x"].free, false, "上游未声明免费 → 不继承静态表的 free=true")
+})
+
+test("重建 Response 时必须摘掉 gzip 头与压缩长度（否则下游读短/二次解压）", async () => {
+  const { chatFetch } = await import("../src/chat.mjs")
+  const SESSION = "d".repeat(32)
+  const GZIP_HEADERS = {
+    "Content-Type": "application/json",
+    // fetch 自动解压后仍保留这两个头（2026-12-10 实测），重建时若沿用就错
+    "Content-Encoding": "gzip",
+    "Content-Length": "47",
+  }
+  let call = 0
+  const fetcher = async () => {
+    call += 1
+    // 第一次忙（429 命中 BUSY_RE）→ 退避后第二次成功，走 withBusyRetryHeader 重建
+    if (call === 1) {
+      return new Response(JSON.stringify({ error: { message: "模型服务当前繁忙，请稍候" } }), {
+        status: 429, headers: { "Content-Type": "application/json" },
+      })
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: GZIP_HEADERS })
+  }
+  const res = await chatFetch({
+    input: "https://loomyad.xunfei.cn/api/v1/chat/completions",
+    init: { method: "POST", headers: {}, body: JSON.stringify({ model: "Hy4-Flash", messages: [{ role: "user", content: "hi" }] }) },
+    credential: { session: SESSION }, session: SESSION,
+    usageValue: undefined, dedupe: false, fetcher,
+  })
+  assert.ok(call >= 2, `前置：应当发生过忙重试（实际 ${call} 次）`)
+  assert.equal(res.status, 200)
+  assert.equal(res.headers.get("x-loomy-busy-retries"), "1")
+  assert.equal(res.headers.get("content-encoding"), null, "解压后的 body 不许再挂 gzip 头")
+  assert.equal(res.headers.get("content-length"), null, "压缩长度对解压后的 body 不成立")
+  assert.deepEqual(await res.json(), { ok: true })
 })
