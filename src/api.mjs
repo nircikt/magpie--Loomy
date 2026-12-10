@@ -357,7 +357,13 @@ export async function fetchModels(session, fetcher = fetch) {
 }
 
 function readNum(value) {
-  const n = typeof value === "string" ? Number(value.trim()) : Number(value)
+  // ⚠ null / undefined / 空串是「厂商没给」，不是 0：Number(null)===0 会击穿
+  //   fetchBalances 的 `permanent===undefined` 守卫与 `total ?? permanent+daily` 兜底，
+  //   ���仍有余额的号误判成「积分已耗尽」。显式当缺失（undefined），让守卫/兜底按设计生效。
+  if (value === null || value === undefined) return undefined
+  const s = typeof value === "string" ? value.trim() : value
+  if (s === "") return undefined
+  const n = Number(s)
   return Number.isFinite(n) ? n : undefined
 }
 

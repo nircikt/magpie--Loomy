@@ -97,7 +97,12 @@ const round = (n) => Math.round(n * 100) / 100
 
 /** 任意值读成有限数；非法回 fallback（**不编造 0** 的场景都显式传 undefined）。 */
 function num(value, fallback) {
-  const n = typeof value === "string" && value.trim() !== "" ? Number(value.trim()) : Number(value)
+  // null / 空串与 undefined 一样是「没给」，不是 0（Number(null)===0 会让
+  // windowsOf 把 total=null 误判成耗尽、consumed=null 误判成满额）。回 fallback。
+  if (value === null || value === undefined) return fallback
+  const s = typeof value === "string" ? value.trim() : value
+  if (s === "") return fallback
+  const n = Number(s)
   return Number.isFinite(n) ? n : fallback
 }
 
