@@ -283,14 +283,27 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
             } catch (error) {
               return { type: "failed", error: String(error?.message ?? error) }
             }
-            const msgid = await sendSmsCode(phone)
+            let msgid
+            try {
+              msgid = await sendSmsCode(phone)
+            } catch (error) {
+              // authorize 不许抛异常（见上）：发送失败（网络抖动 / 上游限流 / 号码被拒）
+              // 也收成返回值，让用户看到原因，而不是一次无说明的失败。消息已脱敏。
+              return { type: "failed", error: String(error?.message ?? error) }
+            }
             log(`验证码已发送（尾号 ${phone.slice(-4)}）`)
             return {
               url: "",
               method: "code",
               instructions: `验证码已发送至 ${_pure.maskPhone(phone)}，输入 6 位数字完成登录。`,
               callback: async (code) => {
-                const { session, userid } = await loginBySmsCode(phone, code, msgid)
+                let session, userid
+                try {
+                  ({ session, userid } = await loginBySmsCode(phone, code, msgid))
+                } catch (error) {
+                  // 验证码错误 / 过期 / 网络失败：同样收成 failed，把上游原因交给用户。
+                  return { type: "failed", error: String(error?.message ?? error) }
+                }
                 const patch = await settleNewAccount(session)
                 return {
                   type: "success",

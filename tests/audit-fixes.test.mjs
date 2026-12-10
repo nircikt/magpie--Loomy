@@ -395,3 +395,25 @@ test("chatFetch: init.body 优先于 Request 自带 body，且 header 合并等�
   assert.equal(captured.headers.get("x-base"), "1", "Request 自带头保留")
   assert.equal(captured.headers.get("x-extra"), "2", "init 头覆盖合并")
 })
+
+// ── 2026-12-11 第七轮自检：SMS authorize 在网络失败时不得抛异常 ──
+// 注释明示「authorize 不许抛异常」，但 sendSmsCode 以前没包 try/catch ——
+// 网络抖动 / 上游限流时 authorize 直接抛，用户拿到一次无说明的失败。
+test("SMS authorize: sendSmsCode 连接失败 → 返回 failed 而非抛异常", async () => {
+  const plugin = await LoomyAuthPlugin({ client: {} })
+  const sms = plugin.auth.methods.find((m) => /短信/.test(m.label))
+  const origFetch = globalThis.fetch
+  globalThis.fetch = async () => {
+    const e = new Error("fetch failed")
+    e.cause = { code: "ENOTFOUND" }
+    throw e
+  }
+  try {
+    const flow = await sms.authorize({ phone: "13800138000" })
+    assert.equal(flow.type, "failed", "必须返回 failed，不能抛异常")
+    assert.equal(typeof flow.error, "string")
+    assert.ok(flow.error.length > 0, "要给出原因")
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
