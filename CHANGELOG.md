@@ -3,6 +3,14 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.4 — 2026-12-11
+
+第四轮全面自检（逐文件读完全部 16 个源码模块）。2 个缺陷修复，均有回归锁与真实上游验证：
+
+- **修复模型目录鉴权失效被误报**：上游 `GET /api/v1/models` 在 session 失效时回 **HTTP 200 + `{"code":"100002","data":{}}`**（成功响应反而没有 code 字段）。以前只判 HTTP 状态，把它当成「目录为空或格式不认识」抛 502、且不标 `signIn:expired` —— 账号永远不被标记重登，错误文案还误导。现在解信封业务码归一为 401 + `signIn:expired`，与业务接口同一判据；实测无效 session 由 `502/不标记` 变为 `401/expired/标记重登`。
+- **修复目录查询的网络错误分类**：连不上上游 / 超时以前被吞成 502（宿主既不换号也不退避）。现在断连/DNS 归 503 `upstream_unavailable`、超时归 504 `upstream_timeout`。
+- **补回邀请状态字段**：`fetchActivation` 丢失 `appliedInvitationCode`，使「别绑回已邀请过我的码」防御分支恒为死代码；现已透传。
+
 ## 0.3.3 — 2026-12-10
 
 第三轮全面自检（完整度审计：bug 清零度 / 功能覆盖度 / 效率 / 协议面）。3 个 bug 全部有回归锁：
