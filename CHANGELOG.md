@@ -3,6 +3,14 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.6 — 2026-12-11
+
+第六/七轮全面自检 + 用户报告「会话切换到 Loomy 没接住上下文」的根因修复。3 个 bug，均有复现、前后对照与回归锁：
+
+- **修复切换/重试时 Loomy 请求炸 body 锁（用户报告的根因）**：`chatFetch` 以前用 `new Request(input, init)` 合并请求，把传入 Request 的 body 标记为已用；宿主对 group 路由换号重试复用同一个 Request 对象时，第二次直接抛 `Body object should not be disturbed or locked` → 502 handed_on（实测 usage.jsonl 两条，route group/45）。现在直接读 input 属性，body 优先 `init.body`、缺席才 `input.clone()` 读副本，原 Request 保持可重试。复现：同一 Request 第 2 次必炸；修复后连重试 3 次全 200、body 逐字节完整。另实测网关多轮回忆探针确认插件与上游均不丢历史（蓝风筝-7731/42 万准确答出）。
+- **修复 too-long 改写命中回声字段**���`rewriteTooLongRefusal` 以前在整份 body 上裸 `text.replace`，错误体若把请求内容回声进序列化在 `error.message` 之前的字段，替换会命中回声、真 message 原封不动 → magpie `tooLongRe` 仍不命中、整轮照旧失败。现在只改 `error.message` 字段后重序列化（纯文本锚定替换）。
+- **修复上游失败分类被用户内容回声误判**：`classifyUpstream` 以前对整个错误体裸匹配，用户正文里的「余额不足」被回声进错误体时，健康号会被判 money → 429 冷却到明天；「繁忙」则白重试 3 次。现在只取上游自己的消息字段（error.message/desc/message/msg）分类，机器标记（no_provider_error/upstream_busy/英文 insufficient_*）与非 JSON（HTML）保留原文匹配，全部已记录真实形态零回归。
+
 ## 0.3.5 — 2026-12-11
 
 第五轮全面自检（新角度：日期数学边界 / 对抗输入 / 数值缺失语义）。1 个健壮性 bug 修复，有回归锁：

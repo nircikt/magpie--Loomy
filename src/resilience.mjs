@@ -86,6 +86,37 @@ export function isMoneyText(text) {
 }
 
 /**
+ * 机器标记（不是用户会在对话里写出的散文）：即使错误体带了 message 字段、
+ * 标记落在 `error.type` / `error.code` 等结构字段上，也要认。对整份 body 匹配。
+ */
+const MACHINE_BUSY_RE = /no_provider_error|upstream_busy/i
+const MACHINE_MONEY_RE =
+  /insufficient[_\s]?(?:points?|credits?|balance|quota|funds?)|out\s+of\s+(?:credits?|points?|quota)/i
+
+/**
+ * 「上游自己说的那句话」—— 与 `chat.mjs` 的 `messagePattern`/`upstreamSaid` 同一哲学：
+ * 错误体可能把请求内容**回声**进别的字段（本机实测发生过，too-long/图片判定都已
+ * 锚定防御）。分类若对整个 body 裸匹配，用户正文里的「余额不足」「繁忙」会把一个
+ * 健康号误判成 money（冷却一整天）或 busy（白重试 3 次）。
+ *
+ * JSON 信封且有字符串消息字段（error.message / desc / message / msg）→ 只取这些；
+ * 非 JSON（openresty HTML 等）、或 JSON 但没有任何消息字段（如只有 error.type）→
+ * 整份原文（机器标记与 HTML 文案仍要命中）。
+ */
+function vendorTextOf(text) {
+  const t = String(text ?? "")
+  try {
+    const payload = JSON.parse(t)
+    if (payload && typeof payload === "object") {
+      const parts = [payload?.error?.message, payload?.desc, payload?.message, payload?.msg]
+        .filter((x) => typeof x === "string" && x.trim())
+      if (parts.length) return parts.join("\n")
+    }
+  } catch { /* 非 JSON：整份原文 */ }
+  return t
+}
+
+/**
  * 这是不是「连接层失败」（DNS 解析 / 拒绝连接 / 连接被重置）。
  *
  * 判据：失败**极快**（毫秒级）且**几秒后可能自愈** —— 本机实测 magpie 宿主
@@ -120,8 +151,9 @@ export function isConnectionLayerFailure(error) {
  */
 export function classifyUpstream(status, text) {
   const t = String(text ?? "")
-  if (isMoneyText(t)) return "money"
-  if (isBusyText(t)) return "busy"
+  const vendor = vendorTextOf(t)
+  if (isMoneyText(vendor) || MACHINE_MONEY_RE.test(t)) return "money"
+  if (isBusyText(vendor) || MACHINE_BUSY_RE.test(t)) return "busy"
   if (Number(status) === 429 || Number(status) === 529) return "rate"
   return "none"
 }

@@ -46,11 +46,17 @@ import {
 const { businessCode, isAuthErrorCode, prefersTagFormat, rewriteImagesToTags } = _pure
 
 export async function chatFetch({ input, init, credential, session, usageValue, dedupe = false, fetcher = fetch }) {
-  const request = input instanceof Request ? new Request(input, init) : null
-  const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : (request?.url ?? "")
+  const isRequest = input instanceof Request
+  // ⚠ 绝不 `new Request(input, init)`：那会把 input.body 标记为已用（disturbed）。
+  //   宿主/SDK 对 group 请求换号重试时复用同一个 Request 对象，第二次构造就抛
+  //   "Body object should not be disturbed or locked" → 502 handed_on，用户看到
+  //   「切到 Loomy 却没接住上下文」（2026-12-11 实测 group/45 两条 502）。
+  //   改为直接读 input 的属性；body 优先 init.body（SDK 每次重试都带新鲜 body），
+  //   缺席才 clone 读副本 —— 原 Request 保持可用，重试不再炸。
+  const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : (isRequest ? input.url : "")
 
   let bodyText = ""
-  const rawBody = request ? request.body : init?.body
+  const rawBody = init?.body != null ? init.body : (isRequest && !input.bodyUsed ? input.clone().body : null)
   if (rawBody != null) {
     bodyText = typeof rawBody === "string" ? rawBody : await new Response(rawBody).text()
   }
@@ -115,12 +121,17 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
 
   // 重发与首发必须用**完全相同**的 headers / method / signal —— 只换 body。
   // signal 在这里先定下来（不留在 fetch 参数里），否则重发会各自造一个新的超时。
-  const method = init?.method ?? request?.method ?? "POST"
-  const callerSignal = init?.signal ?? request?.signal ?? null
+  const method = init?.method ?? (isRequest ? input.method : "POST")
+  const callerSignal = init?.signal ?? (isRequest ? input.signal : null)
   const signal = callerSignal ?? AbortSignal.timeout(CHAT_TIMEOUT_MS)
-  const target = request ? request.url : url
+  const target = url
 
-  const baseHeaders = new Headers(request ? request.headers : init?.headers)
+  // headers：Request 自带头打底，init.headers 覆盖（与原 `new Request(input, init)` 的合并等价，
+  // 但不构造新 Request、不动 input.body）。
+  const baseHeaders = new Headers(isRequest ? input.headers : init?.headers)
+  if (isRequest && init?.headers) {
+    for (const [k, v] of new Headers(init.headers)) baseHeaders.set(k, v)
+  }
   // `user-agent` 必须进跳过名单：magpie 递给插件的是它自己的 `magpie/<version>`，
   // 原样转发就是这个插件在替「第三方客户端」投标（上游网关按 `<product>/<version>` 认人，
   // 命中即 403 TM.00000001）。下面统一换成官方 Loomy 客户端的 UA。
@@ -533,6 +544,26 @@ function messagePattern(text) {
 }
 
 /**
+ * 只把 `error.message` 里的那一句换成 magpie 认得的写法。
+ *
+ * ⚠ 绝不在整份 body 上裸 `text.replace`：错误体可能把请求内容回声进别的字段，
+ *   且该字段序列化在 `error.message` **之前**（回声本机实测发生过）。裸替换会
+ *   命中回声、真正的 message 原封不动 → magpie `tooLongRe` 仍不命中，整轮照旧
+ *   失败（正是本改写要防的灾难）。JSON 信封：只改 message 字段后重新序列化；
+ *   纯文本错误体：整份即 message，替换第一处（messagePattern 已锚定开头）。
+ */
+function rewordUpstreamMessage(text, said) {
+  try {
+    const payload = JSON.parse(text)
+    if (typeof payload?.error?.message === "string") {
+      payload.error.message = payload.error.message.replace(said, TOO_LONG_REWORDED)
+      return JSON.stringify(payload)
+    }
+  } catch { /* 非 JSON：按纯文本处理 */ }
+  return text.replace(said, TOO_LONG_REWORDED)
+}
+
+/**
  * 处理「内容太长了」的 400/413/422：
  *   · 请求体不大 → 502（让 magpie 换号重试）
  *   · 请求体确实大 → 改写成 `tooLongRe` 认得的中文写法，状态码不变
@@ -558,7 +589,7 @@ async function rewriteTooLongRefusal(response, requestChars = 0) {
 
   // 请求体远小于上限 ⇒ 这不是长度问题，是上游的瞬时错误（过载时它就这么说）
   const momentary = requestChars > 0 && requestChars < NOT_TOO_LONG_MAX_CHARS
-  const rewritten = momentary ? text : text.replace(said, TOO_LONG_REWORDED)
+  const rewritten = momentary ? text : rewordUpstreamMessage(text, said)
   // 上游错误体可能回声 session/手机号 → 脱敏后再交回（docs/security.md §1）
   const safe = redact(rewritten)
   const outStatus = momentary ? 502 : status
