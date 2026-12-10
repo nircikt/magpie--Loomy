@@ -301,3 +301,97 @@ test("windowsOf: consumed=null 且 known=true → 用 ceiling-daily 推消耗，
   const w = windowsOf({ permanent: 0, daily: 4014, total: 4014 }, { value: 5000, consumed: null, cycleDate: "2026-12-11", known: true }, R5_NOW)
   assert.equal(w.find((x) => x.name === "今日积分").used, 19.72) // 986/5000，而非 0
 })
+
+// ── 2026-12-11 第六轮自检：too-long 改写必须只动 error.message，不碰回声字段 ──
+// 错误体可能把请求内容回声进别的字段，且序列化在 error.message 之前。以前裸
+// text.replace 会命中回声、真正的 message 原封不动 → magpie tooLongRe 仍不命中。
+test("rewriteTooLongRefusal: 回声字段序列化在前时，仍只改 error.message", async () => {
+  const { rewriteTooLongRefusal } = await import("../src/chat.mjs")
+  const errBody = JSON.stringify({ echo: "用户说：内容太长了怎么办", error: { message: "内容太长了，请精简输入或开启新对话", type: "invalid_request_error" } })
+  const res = new Response(errBody, { status: 400, headers: { "Content-Type": "application/json" } })
+  const out = await rewriteTooLongRefusal(res, 2_100_000) // 真超大 → 非 momentary
+  assert.equal(out.status, 400)
+  const j = await out.json()
+  assert.ok(j.error.message.startsWith("上下文超出长度限制"), "error.message 必须被改写成 magpie 认得的写法")
+  assert.equal(j.echo, "用户说：内容太长了怎么办", "回声字段必须原样保留，不能被替换命中")
+})
+
+test("rewriteTooLongRefusal: 无回声的常规信封照常改写 message", async () => {
+  const { rewriteTooLongRefusal } = await import("../src/chat.mjs")
+  const res = new Response(JSON.stringify({ error: { message: "内容太长了，请精简输入或开启新对话" } }), { status: 400, headers: { "Content-Type": "application/json" } })
+  const out = await rewriteTooLongRefusal(res, 2_100_000)
+  assert.ok((await out.json()).error.message.startsWith("上下文超出长度限制"))
+})
+
+test("rewriteTooLongRefusal: 小请求体的同款文案仍���瞬时错误 → 502（不改写）", async () => {
+  const { rewriteTooLongRefusal } = await import("../src/chat.mjs")
+  const res = new Response(JSON.stringify({ error: { message: "内容太长了，请精简输入或开启新对话" } }), { status: 400, headers: { "Content-Type": "application/json" } })
+  const out = await rewriteTooLongRefusal(res, 1000)
+  assert.equal(out.status, 502)
+  assert.equal(out.headers.get("x-loomy-classified"), "momentary")
+})
+
+// ── 2026-12-11 第六轮自检：classifyUpstream 不得被错误体里的用户内容回声误判 ──
+// 回声本机实测发生过（too-long/图片判定都已锚定防御）。分类裸匹配整个 body 时，
+// 用户正文里的「余额不足」会把健康号冷却一整天（money）、「繁忙」白重试 3 次（busy）。
+test("classifyUpstream: 回声字段含『余额不足/繁忙』但上游 message 无关 → none，不误判", async () => {
+  const { classifyUpstream } = await import("../src/resilience.mjs")
+  const echoMoney = JSON.stringify({ echo: "用户在讨论余额不足的问题", error: { message: "请求有误，请重试", type: "invalid_request_error" } })
+  const echoBusy = JSON.stringify({ echo: "日志里写着模型服务当前繁忙", error: { message: "请求有误，请重试" } })
+  assert.equal(classifyUpstream(400, echoMoney), "none")
+  assert.equal(classifyUpstream(400, echoBusy), "none")
+  // 裸 429 + 回声 → 仍是 rate（真限流透传），不被回声升级成 money/busy
+  assert.equal(classifyUpstream(429, echoMoney), "rate")
+})
+
+test("classifyUpstream: 全部真实形态仍命中（message/desc/裸文本/HTML/��器标记）", async () => {
+  const { classifyUpstream } = await import("../src/resilience.mjs")
+  assert.equal(classifyUpstream(400, JSON.stringify({ error: { message: "积分余额不足" } })), "money")
+  assert.equal(classifyUpstream(400, JSON.stringify({ code: "x", desc: "积分余额不足，请获取积分" })), "money")
+  assert.equal(classifyUpstream(429, "模型服务当前繁忙，请稍候"), "busy")
+  assert.equal(classifyUpstream(503, "<html>503 Service Temporarily Unavailable</html>"), "busy")
+  assert.equal(classifyUpstream(503, JSON.stringify({ error: { type: "no_provider_error", metadata: { provider_name: "venus" } } })), "busy")
+  // message 存在但机器标记在 type/code 上 → 仍认
+  assert.equal(classifyUpstream(503, JSON.stringify({ error: { type: "no_provider_error", message: "失败" } })), "busy")
+  assert.equal(classifyUpstream(400, JSON.stringify({ error: { code: "insufficient_points", message: "请求失败" } })), "money")
+  // error 是字符串（非信封）→ 整份原文仍命中
+  assert.equal(classifyUpstream(429, JSON.stringify({ error: "模型服务当前繁忙" })), "busy")
+})
+
+// ── 2026-12-11 上下文丢失报告：同一 Request 重试不得炸 body 锁 ──
+// 宿主/SDK 对 group 请求换号重试复用同一个 Request 对象。以前 `new Request(input, init)`
+// 把 input.body 标记为已用，第二次就抛 "Body object should not be disturbed or locked"
+// → 502 handed_on（实测 group/45 两条），用户看到「切到 Loomy 没接住上下文」。
+test("chatFetch: 同一个 Request 对象连续重试三次都成功，body 逐字节完整", async () => {
+  const { chatFetch } = await import("../src/chat.mjs")
+  const S = "a".repeat(32)
+  const body = JSON.stringify({ model: "Hy4-Flash", messages: [{ role: "user", content: "记住代号蓝风筝-7731" }] })
+  const seen = []
+  const fetcher = async (_url, init) => {
+    seen.push(init.body)
+    return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), { status: 200, headers: { "Content-Type": "application/json" } })
+  }
+  const req = new Request("https://loomyad.xunfei.cn/api/v1/chat/completions", { method: "POST", headers: { "Content-Type": "application/json" }, body })
+  for (let i = 0; i < 3; i++) {
+    const res = await chatFetch({ input: req, init: undefined, credential: { session: S }, session: S, usageValue: undefined, dedupe: false, fetcher })
+    assert.equal(res.status, 200, `第 ${i + 1} 次重试不得抛 body 锁`)
+    assert.equal(seen[seen.length - 1], body, `第 ${i + 1} 次 body 必须逐字节完整`)
+  }
+})
+
+test("chatFetch: init.body 优先于 Request 自带 body，且 header 合并等价", async () => {
+  const { chatFetch } = await import("../src/chat.mjs")
+  const S = "a".repeat(32)
+  const body = JSON.stringify({ model: "Hy4-Flash", messages: [{ role: "user", content: "hi" }] })
+  let captured = null
+  const fetcher = async (_url, init) => {
+    captured = init
+    return new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }] }), { status: 200, headers: { "Content-Type": "application/json" } })
+  }
+  const req = new Request("https://loomyad.xunfei.cn/api/v1/chat/completions", { method: "POST", headers: { "x-base": "1" }, body: JSON.stringify({ model: "stale" }) })
+  const res = await chatFetch({ input: req, init: { body, headers: { "x-extra": "2" } }, credential: { session: S }, session: S, usageValue: undefined, dedupe: false, fetcher })
+  assert.equal(res.status, 200)
+  assert.equal(captured.body, body, "必须发 init.body 而非 Request 里的旧 body")
+  assert.equal(captured.headers.get("x-base"), "1", "Request 自带头保留")
+  assert.equal(captured.headers.get("x-extra"), "2", "init 头覆盖合并")
+})
