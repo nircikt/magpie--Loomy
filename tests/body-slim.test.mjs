@@ -78,6 +78,35 @@ test("slimChatBody：改写后保留其它字段", () => {
   assert.equal(parsed.messages.length, 2)
 })
 
+test("工具调用链不得被去重（content 为空、tool 结果相同）", () => {
+  // 实测复现的 P0：只按 role+content 判重会把第二条 tool_calls + tool 结果整段删掉。
+  const m = [
+    { role: "assistant", content: "", tool_calls: [{ id: "call_1", type: "function", function: { name: "read", arguments: "{\"p\":1}" } }] },
+    { role: "tool", tool_call_id: "call_1", content: "ok" },
+    { role: "assistant", content: "", tool_calls: [{ id: "call_2", type: "function", function: { name: "read", arguments: "{\"p\":2}" } }] },
+    { role: "tool", tool_call_id: "call_2", content: "ok" },
+  ]
+  assert.equal(dedupeMessages(m), m) // 原数组引用返回 = 一条都没动
+})
+
+test("工具链参与整段判重时也不砍半", () => {
+  const call = (id) => ({ role: "assistant", content: "", tool_calls: [{ id, type: "function", function: { name: "x", arguments: "{}" } }] })
+  const m = [call("a"), { role: "tool", tool_call_id: "a", content: "ok" },
+             call("b"), { role: "tool", tool_call_id: "b", content: "ok" }]
+  assert.equal(dedupeMessages(m).length, 4)
+})
+
+test("工具消息与普通相邻重复混排：只删普通重复", () => {
+  const m = [
+    { role: "user", content: "A" },
+    { role: "user", content: "A" },
+    { role: "tool", tool_call_id: "c", content: "ok" },
+    { role: "tool", tool_call_id: "c", content: "ok" },
+    { role: "user", content: "B" },
+  ]
+  assert.equal(dedupeMessages(m).length, 4)
+})
+
 test("默认阈值 1024：2KB 重复请求处理，500B 快路径跳过", () => {
   const pad = "长".repeat(600)
   const big = JSON.stringify({

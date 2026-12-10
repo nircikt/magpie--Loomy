@@ -307,12 +307,17 @@ function credentialOf(auth) {
   }
   if (!auth || typeof auth !== "object") return null
 
+  // 读侧兼容 skill 的两种口径：铁律5 要求顶层 key，contract §P1.3 允许 oauth
+  // 回调回 access。已登录的账号实测是 access 形状且全部功能正常，所以写入形状
+  // 不动；这里同时认 key —— 万一宿主/迁移把记录升级成 key，凭据解析不会断。
+  const fromKey = typeof auth.key === "string" && auth.key.trim()
+  if (fromKey) return fromRecord({ ...auth, access: auth.key })
   if (typeof auth.access === "string" && auth.access.trim()) return fromRecord(auth)
 
   const candidates = [auth[PROVIDER], ...Object.values(auth)].filter(
-    (v) => v && typeof v === "object" && typeof v.access === "string" && v.access.trim(),
+    (v) => v && typeof v === "object" && (typeof v.key === "string" || typeof v.access === "string") && (v.key ?? v.access).trim(),
   )
-  return candidates.length ? fromRecord(candidates[0]) : null
+  return candidates.length ? fromRecord({ ...candidates[0], access: candidates[0].key ?? candidates[0].access }) : null
 }
 
 function fromRecord(rec) {
@@ -407,6 +412,13 @@ function parseModels(payload) {
     if (typeof row?.type === "string" && row.type !== "chat") continue
 
     const caps = row?.capabilities && typeof row.capabilities === "object" ? row.capabilities : undefined
+
+    // 上游会把视频生成模型（seedance-2-0/2-5）也标成 type:"chat"，但它们的
+    // output_modalities 是 ["video"]、output.text=false —— 塞进 chat 菜单
+    // 等于让用户选一个必然走错协议的模型。按 skill §5：output.text:false
+    // 就该被踢出 chat 列表，这里在解析层直接过滤（2026-12-10 实测目录）。
+    const outputModalities = Array.isArray(caps?.output_modalities) ? caps.output_modalities : undefined
+    if (outputModalities && !outputModalities.some((v) => String(v).toLowerCase() === "text")) continue
     const [name, rate] = splitRateSuffix(typeof row?.name === "string" && row.name.trim() ? row.name : id)
     const efforts = Array.isArray(row?.reasoning_efforts)
       ? row.reasoning_efforts.filter((e) => typeof e === "string" && e.trim() !== "")
@@ -473,10 +485,13 @@ function modelShape(m, base = {}) {
       ? Object.fromEntries((efforts.length ? efforts : ["low", "medium", "high"]).map((e) => [e, {}]))
       : {},
   }
-  if (m.rate) shape.rate = m.rate
-  // ⚠ free 只由模型自己的声明决定（见 isFreeModel 的判据），
-  //   **不要**在这里按「有没有 rate」反推 —— 那样 `x0.0` 会被误判成收费。
-  shape.free = m.free === true
+  // 上游 2026-12-10 起展示名不再带 `(x2.0)` 后缀 → parseModels 拿不到 rate。
+  // 静态表是逐模型实测过的倍率，上游不给时沿用它；两者都没有就不画倍率。
+  if (m.rate ?? base?.rate) shape.rate = m.rate ?? base.rate
+  // ⚠ free 判据只来自厂商声明；上游本轮没给出（m.free 为 undefined）时
+  //   沿用静态表里的实测值（liveModels 把 fallback 作为 base 传入），
+  //   否则上游目录一改展示名格式，收费模型就被误判成不免费/免费模型被误判成收费。
+  shape.free = (m.free ?? base?.free) === true
   return shape
 }
 

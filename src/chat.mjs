@@ -25,6 +25,7 @@
 //   漏拦 = 上游回一次错误（有明确文案）；错拦 = 一个好好的号发不出请求。
 
 import { _pure } from "./pure.mjs"
+import { assertUpstream, redact } from "./hardening.mjs"
 import { CHAT_TIMEOUT_MS, CLIENT_UA, ERROR_CODES, configuredProxy } from "./constants.mjs"
 import { stripOfficialSoulPrompt } from "./prompt.mjs"
 import { slimChatBody } from "./body-slim.mjs"
@@ -166,6 +167,7 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
     return new Headers(headers)
   }
 
+  assertUpstream(target) // 出站白名单：token 双头绝不能因为 URL 注入送到第三方
   const sendOnce = (body, { renewTracing = false, proxy = undefined } = {}) =>
     fetcher(target, {
       ...(init ?? {}),
@@ -173,6 +175,7 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
       headers: headersFor(renewTracing),
       body: body || undefined,
       ...(proxy ? { proxy } : {}),
+      redirect: "error", // 不吃 30x 带凭据跳转（docs/security.md §2）
       signal,
     })
 
@@ -277,7 +280,92 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
   const tooLong = await rewriteTooLongRefusal(response, bodyText.length)
   if (tooLong) return tooLong
 
-  return response
+  // 上游错误体原样透传前统一脱敏：docs/security.md §1 承诺 session/手机号
+  // 不出现在错误信息里；上游一旦把请求头回声进 message 就必须抹掉。
+  const safeResponse = await redactErrorResponse(response)
+  // 流式空闲看门狗：只包装流、不缓冲（首字节后无真实 data: 会挂死，
+  // 300s 总超时太久）。包装后仍是实时透传。
+  return withIdleWatchdog(safeResponse)
+}
+
+/** 非 2xx 且是文本/JSON 的错误体：过 redact 再交回；不再动成功响应和 SSE。 */
+async function redactErrorResponse(response) {
+  if (!response || response.status < 400) return response
+  const ct = (response.headers.get("content-type") ?? "").toLowerCase()
+  if (!ct.includes("json") && !ct.includes("text")) return response
+  try {
+    const text = await response.clone().text()
+    const safe = redact(text)
+    if (safe === text) return response
+    const headers = new Headers(response.headers)
+    headers.delete("content-length")
+    return new Response(safe, { status: response.status, statusText: response.statusText, headers })
+  } catch {
+    return response
+  }
+}
+
+/** SSE 流空闲阈值：收到第一个真实 data: 之后才开始计时，keepalive 不续期。 */
+const SSE_IDLE_TIMEOUT_MS = Math.max(50, Number(process.env.LOOMY_SSE_IDLE_MS) || 60_000)
+
+/**
+ * 给 SSE 响应套一个空闲看门狗，不改变数据内容（ReadableStream 透传）。
+ * 首字节慢由 CHAT_TIMEOUT_MS 管；这里只管「已经开始吐字后突然不出字」。
+ */
+function withIdleWatchdog(response) {
+  const contentType = (response?.headers?.get?.("content-type") ?? "").toLowerCase()
+  if (!contentType.includes("text/event-stream") || !response?.body) return response
+
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  const headers = new Headers(response.headers)
+  headers.delete("content-length")
+  let timer = null
+  let carry = ""
+  let closed = false
+
+  const stream = new ReadableStream({
+    start(controller) {
+      const arm = () => {
+        if (timer) clearTimeout(timer)
+        timer = setTimeout(() => {
+          if (closed) return
+          closed = true
+          try { reader.cancel() } catch { /* 已结束 */ }
+          try { controller.error(new Error(`Loomy 流空闲超时（${SSE_IDLE_TIMEOUT_MS / 1000}s 无新 data）`)) } catch { /* 已关闭 */ }
+        }, SSE_IDLE_TIMEOUT_MS)
+      }
+      const pump = async () => {
+        try {
+          while (!closed) {
+            const { done, value } = await reader.read()
+            if (done) break
+            const text = carry + decoder.decode(value, { stream: true })
+            // 只认真实 data: 行续期；": keepalive" / 空行 / 注释都不算。
+            // 跨 chunk 边界的 "da"+"ta:" 用 carry 兜住，避免漏判。
+            if (/(^|\n)data:/.test(text)) {
+              carry = ""
+              arm()
+            } else {
+              carry = text.slice(-32)
+            }
+            controller.enqueue(value)
+          }
+          if (!closed) controller.close()
+        } catch (error) {
+          if (!closed) { try { controller.error(error) } catch { /* 已关闭 */ } }
+        } finally {
+          if (timer) clearTimeout(timer)
+        }
+      }
+      pump()
+    },
+    cancel(reason) {
+      if (timer) clearTimeout(timer)
+      return reader.cancel(reason)
+    },
+  })
+  return new Response(stream, { status: response.status, statusText: response.statusText, headers })
 }
 
 /** 上游把图片格式当成整条请求有误的两句文案（2026-11-08 实测，逐字抄自错误体） */
@@ -454,7 +542,11 @@ function jsonResponse(status, payload, headers = {}) {
   // ⚠ `Headers` 的条目不是可枚举属性 —— 直接 `{...headers}` 会把它整份丢掉。
   const merged = headers instanceof Headers ? new Headers(headers) : new Headers(headers)
   merged.set("Content-Type", "application/json")
-  return new Response(JSON.stringify(payload), { status, headers: merged })
+  // 错误出口统一过脱敏（docs/security.md §1 的承诺，生产路径必须真接）
+  const safe = payload?.error?.message
+    ? { ...payload, error: { ...payload.error, message: redact(String(payload.error.message)) } }
+    : payload
+  return new Response(JSON.stringify(safe), { status, headers: merged })
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -468,10 +560,12 @@ function jsonResponse(status, payload, headers = {}) {
  */
 const INSPECT_STATUS = new Set([400, 429, 500, 502, 503, 504, 529])
 
-/** 读一份错误体（clone，原 Response 仍可交回调用方/后续分支）。 */
+/** 读一份错误体（clone，原 Response 仍可交回调用方/后续分支）。只取前 8 KiB 做分类。 */
+const ERROR_PEEK_LIMIT = 8 * 1024
 async function peekErrorText(response) {
   try {
-    return await response.clone().text()
+    const full = await response.clone().text()
+    return full.length > ERROR_PEEK_LIMIT ? full.slice(0, ERROR_PEEK_LIMIT) : full
   } catch {
     return ""
   }

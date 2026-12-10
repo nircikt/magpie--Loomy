@@ -2,9 +2,22 @@
 //
 // 这两件事都在**热路径**上（每个错误消息、每个出站 URL），所以只做纯函数、
 // 不做 IO、不缓存全局状态。
+//
+// ⚠ 这两个函数必须被生产代码真正调用（api.mjs / chat.mjs 的每个 fetch 出口），
+//   只在 tests 里调用等于没接——docs/security.md 的承诺会变成空话。
 
 /** 官方上游主机白名单 —— 硬编码，不受环境变量影响。 */
 export const ALLOWED_HOSTS = Object.freeze(["loomyad.xunfei.cn", "account.xfinfr.com"])
+
+/** 用户显式用环境变量覆盖的上游也允许（自愿承担风险，用于宿主 DNS 故障应急）。 */
+export function allowedHosts() {
+  const extra = [process.env.LOOMY_POINTS_BASE_URL, process.env.LOOMY_ACCOUNT_BASE_URL]
+    .map((raw) => {
+      try { return new URL(String(raw)).hostname } catch { return "" }
+    })
+    .filter(Boolean)
+  return [...new Set([...ALLOWED_HOSTS, ...extra])]
+}
 
 /** session 是 32 位十六进制串；签名密钥是 16/32 位字母数字。别的一律不猜。 */
 const SECRET_PATTERNS = [
@@ -44,7 +57,7 @@ export function safeError(message, extra = []) {
  *
  * 抛错而不是返回 false：调用方忘了判断就是安全漏洞，所以这里 fail-closed。
  */
-export function assertUpstream(url) {
+export function assertUpstream(url, hosts = allowedHosts()) {
   let parsed
   try {
     parsed = new URL(String(url))
@@ -52,7 +65,7 @@ export function assertUpstream(url) {
     throw safeError(`上游地址不合法：${String(url).slice(0, 80)}`)
   }
   if (parsed.protocol !== "https:") throw safeError(`上游必须是 https：${parsed.protocol}`)
-  if (!ALLOWED_HOSTS.includes(parsed.hostname)) {
+  if (!hosts.includes(parsed.hostname)) {
     throw safeError(`上游主机不在白名单：${parsed.hostname}`)
   }
   return parsed

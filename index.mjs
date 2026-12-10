@@ -544,8 +544,12 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
           catalog.set(credential.session, { at: Date.now(), models })
           return models
         } catch (error) {
-          // 登录被拒 → 标记账号（magpie 会提示重新登录）
-          if (error?.signIn === "expired" || /401|403|登录|失效/.test(String(error?.message))) {
+          // 登录被拒 → 标记账号（magpie 会提示重新登录）。
+          // ⚠ 判据只能是 signIn:expired 或明确的 401 状态码 —— api.mjs 的
+          //   ensureSuccess/isAuthErrorCode 只在这两种真实失效时打标。
+          //   以前用 /401|403|登录|失效/ 泛化正则会误伤「模型需要 premium token」
+          //   这类模型级错误（skill §1 铁律 7），已移除。
+          if (error?.signIn === "expired" || error?.status === 401) {
             throw Object.assign(new Error("Loomy 登录已失效，请重新登录"), { signIn: "expired" })
           }
           // 拉取失败但手里有（哪怕过期的）缓存目录 → 用旧的，别退回静态表：

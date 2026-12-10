@@ -3,6 +3,26 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.1 — 2026-12-10
+
+全面自检后修掉下列实测缺陷（全部有离线回归 + 真实请求对照）：
+
+- **P0**：请求体去重默认开，但 `messageKey` 只看 `role+content` —— 助手 `tool_calls` 的 content 为空，
+  相邻两条工具调用连同结果被整段折叠（实测 4 条 → 2 条），agent 工具循环断裂。
+  现把 `tool_calls`/`tool_call_id` 纳入键，工具消息永不参与去重。
+- **P1**：`docs/security.md` 承诺的三项加固（错误脱敏、上游白名单、`redirect:"error"`）此前
+  只在测试里调用、生产 fetch 未接（文档承诺落空）。现 `api.mjs`/`chat.mjs` 每个出站请求都过 `assertUpstream` +
+  `redirect:"error"`，所有错误出口过 `redact()`；错误体分类只读前 8 KiB。
+- **P1**：补 SSE 空闲看门狗：首字后 60s（`LOOMY_SSE_IDLE_MS` 可调）无新 `data:` 行即断流，
+  `: keepalive` 不续期；此前只能等 300s 总超时。
+- **P1**：跟上 2026-12-10 上游目录漂移：新 dated id `deepseek-v4.1-flash-1017` 与 `Hy4-Flash`
+  进静态表；上游展示名不再带 `(x2.0)`，live 目录从静态表继承实测倍率与 free；
+  `seedance-*` 视频生成模型虽然 `type:"chat"`，但 `output_modalities:["video"]`，按 skill §5 从 chat 目录过滤。
+- **P2**：登录账号的凭据解析兼容顶层 `key` 与 oauth `access` 两种口径（写入形状不变）。
+- **P2**：移除 `models` 钩子里 `/401|403|登录|失效/` 泛化正则判账号过期（skill §1 铁律7）。
+- **P2**：文档死链 `cat-clash/magpie-loomy-auth-v2` → `nircikt/magpie--Loomy`；
+  README 里 `\body_dedupe`/`\first-login` 的控制字符修正；CHECKLIST 显示名去掉旧 "Free"。
+
 ## 0.3.0 — 2026-12-07
 
 **按输入 token 省积分：请求体无损去重（默认开）**
