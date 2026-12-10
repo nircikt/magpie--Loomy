@@ -3,6 +3,34 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.2 — 2026-12-10
+
+第二轮全面自检（skill §8 的 62 项清单 + 对 0.3.1 diff 的回归审查）发现的 6 个 bug，全部有离线回归锁：
+
+- **P0**：0.3.1 为支持自定义 base URL 加的 `allowedHosts()` 从 `LOOMY_POINTS_BASE_URL` /
+  `LOOMY_ACCOUNT_BASE_URL` 环境变量派生白名单，直接推翻 `docs/security.md` §2「白名单硬编码、
+  不受环境变量影响」的承诺 —— 宿主进程一旦被注入恶意 URL，带 `token`/`Authorization: Bearer <session>`
+  的请求会被放行送到第三方（`redirect:"error"` 只防跳转、防不了初始 URL 被污染）。
+  现恢复硬编码 `assertUpstream(url)`，环境变量注入无效。
+- **P1**：0.3.1 的 `free` 继承 `(m.free ?? base.free) === true` 是无效逻辑 —— `isFreeModel`
+  恒返回 boolean，`false ?? true` 仍是 `false`。回退到 `m.free === true`（厂商声明为准，
+  不继承静态表）：强行继承旧 `free=true` 会让已涨价模型被 magpie 的 Free-first 路由白烧积分。
+  同时更正 0.3.1 记录里「live 目录继承 free」这句（倍率 `rate` 继承仍保留且有效）。
+- **P1**：错误出口脱敏补漏 —— auth 失效 200 信封、too-long 改写体、5xx 繁忙放弃的透传体
+  此前未过 `redact()`，上游一旦把 session/手机号回声进 message 就会泄漏。
+  现四条出口全脱敏；重建 Response 时同步删 `content-encoding`（fetch 已解压，避免下游二次解压乱码）。
+- **P1**：本地额度闸 429 文案补 `creditWords`+`brokeWords` 命中词（余额不足 / 充值 / 耗尽）——
+  0.3.1 的「积分已耗尽」不含这两类词，magpie 网关只看文案分类，会把已知没额度的号
+  指数退避重试 30–50s（`retry-after` 头对网关分类无效）。
+- **P1**：SSE 空闲看门狗补「零 `data:`」盲区 —— 0.3.1 只在收到首个 `data:` 后才 arm，
+  若上游回 SSE 头后只发 `: keepalive` 就永远不超时、挂到 300s。现加首帧看门狗
+  （`LOOMY_SSE_FIRST_MS` 可调，默认 120s，宽于 idle 的 60s 以免误伤合法慢首字）。
+- **P2**：交付命令不再依赖本机不存在的外部脚手架 `../magpie-plugin-scaffold/scripts/check.mjs` ——
+  CHECKLIST/AGENTS 改用本仓库内置的 `node --test tests/*.test.mjs` + `scripts/check-ua.mjs`。
+- 回归锁：`tests/audit-fixes.test.mjs` 从 6 → 11 条（新增白名单注入、429 文案、auth/too-long
+  脱敏、free 不继承），`tests/sse-idle.test.mjs` 从 2 → 3 条（新增零-data 首帧超时）。
+  全量 231 tests / 0 fail；UA 检查 0 失败；真实网关探测 200、答案正确。
+
 ## 0.3.1 — 2026-12-10
 
 全面自检后修掉下列实测缺陷（全部有离线回归 + 真实请求对照）：

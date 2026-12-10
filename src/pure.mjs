@@ -488,10 +488,11 @@ function modelShape(m, base = {}) {
   // 上游 2026-12-10 起展示名不再带 `(x2.0)` 后缀 → parseModels 拿不到 rate。
   // 静态表是逐模型实测过的倍率，上游不给时沿用它；两者都没有就不画倍率。
   if (m.rate ?? base?.rate) shape.rate = m.rate ?? base.rate
-  // ⚠ free 判据只来自厂商声明；上游本轮没给出（m.free 为 undefined）时
-  //   沿用静态表里的实测值（liveModels 把 fallback 作为 base 传入），
-  //   否则上游目录一改展示名格式，收费模型就被误判成不免费/免费模型被误判成收费。
-  shape.free = (m.free ?? base?.free) === true
+  // ⚠ free 判据只来自厂商声明（上游展示名里的「免费」/x0.0），不继承静态表：
+  //   parseModels 的 isFreeModel 恒返回 boolean（false=不免费），`(m.free ?? base.free)`
+  //   在 false 上不会回退；若强行改成「true 就继承」，一个已涨价模型的旧 free=true
+  //   会导致 magpie 的 Free-first 路由白烧积分（见 tests/checkin.test.mjs 的 Spark-X2.6 用例）。
+  shape.free = m.free === true
   return shape
 }
 

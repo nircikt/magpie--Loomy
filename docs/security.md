@@ -50,7 +50,7 @@
 | body 透传 | 不解析、不改写调用方 messages（除 `src/prompt.mjs` 的官方 soul prompt 剥离），保持流式原样透传 |
 | 图片 | 仅接受 `data:` URI 形态；不做远程 URL 抓取（避免 SSRF） |
 | 错误体 | 只读取前 8 KiB 做分类，不整份缓存进内存 |
-| 超时 | 常规请求 20s / 聊天 300s，都带 `AbortSignal`；SSE 首字后若 60s 无新 `data:` 行（`LOOMY_SSE_IDLE_MS` 可调），空闲看门狗主动断流，`: keepalive` 不续期。判据：`node --test tests/sse-idle.test.mjs` |
+| 超时 | 常规请求 20s / 聊天 300s，都带 `AbortSignal`；SSE 首字后若 60s 无新 `data:` 行（`LOOMY_SSE_IDLE_MS` 可调），空闲看门狗主动断流，`: keepalive` 不续期；SSE 头已到却一个 `data:` 都不吐时由首帧看门狗 120s（`LOOMY_SSE_FIRST_MS` 可调）兜底，不等 300s。判据：`node --test tests/sse-idle.test.mjs` |
 
 ## 6. 仓库卫生
 
