@@ -8,6 +8,7 @@
 // ⇒ 热路径只用一次请求；quota 从凭据里取，不为它多发一次。
 
 import { _pure } from "./pure.mjs"
+import { assertUpstream, redact } from "./hardening.mjs"
 import { isConnectionLayerFailure } from "./resilience.mjs"
 import { secrets, traceId } from "./crypto.mjs"
 import {
@@ -69,16 +70,19 @@ export async function tokenRequest(method, pathAndQuery, session, body, what, fe
   if (body !== undefined) headers["Content-Type"] = "application/json"
   if (body !== undefined) payload = JSON.stringify(body)
 
+  const url = `${INTEGRATION_BASE}${pathAndQuery}`
+  assertUpstream(url) // 出站白名单：防常量/环境注入把 session 送到第三方
   const attempts = retryDns ? [null, configuredProxy() || null] : [null]
   let res
   for (let i = 0; i < attempts.length; i++) {
     const proxy = attempts[i]
     try {
-      res = await fetcher(`${INTEGRATION_BASE}${pathAndQuery}`, {
+      res = await fetcher(url, {
         method,
         headers,
         ...(payload === undefined ? {} : { body: payload }),
         ...(proxy ? { proxy } : {}),
+        redirect: "error", // 不吃 30x 带凭据跳转（docs/security.md §2）
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })
       break
@@ -120,7 +124,7 @@ function signInExpired(message) {
 }
 
 function httpError(status, message, code) {
-  const error = Object.assign(new Error(message), { status })
+  const error = Object.assign(new Error(redact(message)), { status })
   if (code) error.code = code
   return error
 }
@@ -136,7 +140,7 @@ function httpError(status, message, code) {
  *   其它（断连 / 拒连 / DNS）        → 503 `upstream_unavailable`：暂时不可用，同样可重试。
  */
 function networkError(what, error) {
-  const detail = String(error?.message ?? error)
+  const detail = redact(String(error?.message ?? error))
   const cause = error?.cause?.code ? ` · ${error.cause.code}` : ""
   const timedOut =
     error?.name === "TimeoutError" || error?.name === "AbortError" || error?.code === "ABORT_ERR"
@@ -377,9 +381,11 @@ export async function signedPost(path, param, what, fetcher = fetch) {
     // 但出站请求仍必须带官方客户端 UA（见 constants.mjs 的 CLIENT_UA）。
     "user-agent": CLIENT_UA,
   }
+  const url = `${XFYUN_ACCOUNT_BASE}${path}`
+  assertUpstream(url)
   let res
   try {
-    res = await fetcher(`${XFYUN_ACCOUNT_BASE}${path}`, { method: "POST", headers, body, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+    res = await fetcher(url, { method: "POST", headers, body, redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
   } catch (error) {
     throw networkError(what, error)
   }
@@ -420,6 +426,7 @@ function pickMsgid(payload) {
 }
 
 async function rawGet(url, headers, fetcher, retryDns = true) {
+  assertUpstream(url)
   const attempts = retryDns ? [null, configuredProxy() || null] : [null]
   for (let i = 0; i < attempts.length; i++) {
     const proxy = attempts[i]
@@ -428,6 +435,7 @@ async function rawGet(url, headers, fetcher, retryDns = true) {
         method: "GET",
         headers,
         ...(proxy ? { proxy } : {}),
+        redirect: "error",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })
       const body = await res.json().catch(() => null)

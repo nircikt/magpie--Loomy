@@ -51,7 +51,7 @@
       出处：internals 从本地 tgz 安装
 
 □ 11. registry-entry.json 的 package 与 **npm 包名**一字不差
-      判据：package 是 magpie-plugin-loomy-auth；name 是显示名「讯飞 Loomy Free」
+      判据：package 是 magpie-plugin-loomy-auth；name 是显示名「讯飞 Loomy」
       出处：同上
 
 □ 12. node tests/semantics.test.mjs 全绿

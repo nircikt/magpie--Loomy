@@ -76,6 +76,10 @@ const SNAPSHOT = [
   ["spark-x2.6", "Spark-X2.6 正式版", 1_048_576, 131_072, false, true],
   ["spark-x", "Spark-X2.5（限时免费）", 1_048_576, 65_536, false, true],
   [DEEPSEEK_DATED_ID, "DeepSeek V4.1 Flash 1017", 1_048_576, 384_000, true, true],
+  // 2026-12-10 上游把 dated id 改成带点的形式；两个都留在静态表：
+  // 新 id 是上游目录当前下发的，旧 id 仍被 magpie 路由组/收藏引用，删了会断。
+  ["deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash 1017", 1_048_576, 384_000, true, true],
+  ["Hy4-Flash", "Hy4 Flash", 1_000_000, 64_000, true, true],
   ["MiniMax-M3", "MiniMax M3", 1_048_576, 512_000, true, true],
   ["Kimi-k2.6", "Kimi k2.6", 262_144, 65_536, true, true],
   ["qwen-3.8-max", "Qwen 3.8 Max", 1_000_000, 65_536, false, true],
@@ -100,6 +104,8 @@ const RATE_HINT = {
   "spark-x2.6": "(x2.5)",
   "spark-x": "(x0.0)",
   [DEEPSEEK_DATED_ID]: "(x2.0)",
+  "deepseek-v4.1-flash-1017": "(x2.0)",
+  "Hy4-Flash": "", // 上游新模型，未公示倍率 → 不猜（rate 字段留空，free=false）
   "MiniMax-M3": "(x4.0)",
   "Kimi-k2.6": "(x6.5)",
   "qwen-3.8-max": "(x12.0)",
@@ -156,7 +162,7 @@ export async function liveModels(session, fallback, fetcher = fetch) {
     const base = fallback[row.id]
     out[row.id] = modelShape(row, {
       api: { url: API_URL, npm: NPM },
-      ...(base ? { limit: base.limit, capabilities: base.capabilities } : {}),
+      ...(base ? { limit: base.limit, capabilities: base.capabilities, rate: base.rate, free: base.free } : {}),
     })
   }
   // 目录里没有的静态条目补回（例如 `auto` 有时不下发），保证菜单稳定

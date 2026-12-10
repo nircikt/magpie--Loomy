@@ -17,7 +17,19 @@ function messageKey(message) {
   else if (Array.isArray(message?.content) || (message?.content && typeof message.content === "object")) {
     content = JSON.stringify(message.content)
   }
-  return role + "\u0000" + content
+  // ⚠ 工具调用/结果是有状态配对：助手发 tool_calls 时 content 通常为空，
+  //   tool 消息的 content 也可能恰好相同。只按 role+content 判重会把
+  //   第二条工具调用连同它的结果整段删掉（实测 4 条 → 2 条）。
+  //   把 tool_calls / tool_call_id 一并纳入键：id 不同 = 不同消息。
+  const toolState = message?.tool_calls != null
+    ? JSON.stringify(message.tool_calls)
+    : (message?.tool_call_id != null ? String(message.tool_call_id) : "")
+  return role + "\u0000" + content + "\u0000" + toolState
+}
+
+/** 这条消息是否携带工具状态——携带者一律不参与任何去重。 */
+function hasToolState(message) {
+  return message?.tool_calls != null || message?.tool_call_id != null
 }
 
 /** 纯函数：折叠可证明重复的消息。返回新数组或原数组（引用相等 = 没改动）。 */
@@ -27,12 +39,19 @@ export function dedupeMessages(messages) {
   let changed = false
   const out = []
   const seenSystem = new Set()
-  let prevKey = ""
+  let prevKey = null
 
   for (const message of messages) {
+    // 工具状态消息永远原样保留，并重置相邻判重链：
+    // assistant(tool_calls) 之后的 tool 结果即使内容相同，也属于不同的调用。
+    if (hasToolState(message)) {
+      out.push(message)
+      prevKey = null
+      continue
+    }
     const key = messageKey(message)
     const isSystem = message?.role === "system" || message?.role === "developer"
-    if (key === prevKey) {
+    if (prevKey !== null && key === prevKey) {
       changed = true // ① 相邻重复
       continue
     }
@@ -48,7 +67,8 @@ export function dedupeMessages(messages) {
   }
 
   // ③ 整段重复：数组恰好前半 == 后半 → 留前半
-  if (out.length >= 4 && out.length % 2 === 0) {
+  //    含工具状态时一律不砍半：tool_call_id 唯一，两段相同的工具链不是重复粘贴。
+  if (out.length >= 4 && out.length % 2 === 0 && !out.some(hasToolState)) {
     const half = out.length / 2
     let duplicated = true
     for (let i = 0; i < half; i++) {
