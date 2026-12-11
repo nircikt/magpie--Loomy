@@ -9,9 +9,11 @@ export { ICON } from "./icon.mjs"
 export const PROVIDER = "loomy"
 export const PROVIDER_NAME = "讯飞 Loomy"
 
-export const INTEGRATION_BASE = trim(process.env.LOOMY_POINTS_BASE_URL) || "https://loomyad.xunfei.cn"
-export const XFYUN_ACCOUNT_BASE =
-  trim(process.env.LOOMY_ACCOUNT_BASE_URL) || "https://account.xfinfr.com"
+// 上游 host **硬编码**，不接受环境变量覆盖（docs/security.md §2）：
+// 曾经允许 LOOMY_*_BASE_URL 派生 host，等于给 session 开了一条可被注入环境
+// 变量外带的口子（chat 有 assertUpstream 白名单挡，但积分/账号接口没有）。
+export const INTEGRATION_BASE = "https://loomyad.xunfei.cn"
+export const XFYUN_ACCOUNT_BASE = "https://account.xfinfr.com"
 
 export const NPM = "@ai-sdk/openai-compatible"
 

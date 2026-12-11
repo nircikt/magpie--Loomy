@@ -93,30 +93,46 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
   // 插件不写 magpie 自己的缓存目录：那份文件属于 magpie，插件只读不写。
 
   // 目录进程内缓存：session -> { at, models }
-  const catalog = new Map()
+  // 陷阱 #90：挂 globalThis，网关 / GUI 两个模块实例共享同一份目录与熔断态。
+  const catalog = (globalThis[Symbol.for("loomy.catalog")] ??= new Map())
+  const modelsInflight = (globalThis[Symbol.for("loomy.models.inflight")] ??= new Map())
+  const CATALOG_FAIL_TTL_MS = 30_000 // 目录拉取失败后的短 TTL：兜底表缓存 30s，别高频真打上游
 
   // 团队身份同步失败后的熔断截止时间（一次失败换 60 秒安静，
   // 免得目录每次刷新都卡在身份接口上 —— 本机实测宿主内会整段 20 秒超时）
-  let teamSyncDownUntil = 0
+  const teamSyncBox = (globalThis[Symbol.for("loomy.teamSync")] ??= { downUntil: 0 })
 
   // 新手任务缓存：session -> { at, value }。10 分钟，足够跟上任务进度，
   // 又不至于让每次 usage 刷新都多打一个端点。
-  const onboardingCache = new Map()
+  const onboardingCache = (globalThis[Symbol.for("loomy.onboarding")] ??= new Map())
   const ONBOARDING_TTL_MS = 10 * 60_000
+  const ONBOARDING_FAIL_TTL_MS = 30_000 // 失败短 TTL：拿不到任务时别把 null 缓存满 10 分钟
 
+  const onboardingInflight = (globalThis[Symbol.for("loomy.onboarding.inflight")] ??= new Map())
   const onboardingWindowFor = async (credential) => {
-    const hit = onboardingCache.get(credential.session)
-    if (hit && Date.now() - hit.at < ONBOARDING_TTL_MS) return hit.value
-    let value = null
-    try {
-      const state = await fetchOnboarding(credential.session)
-      value = _pure.onboardingWindow(state.tasks, state.total)
-    } catch {
-      // 拿不到就不画这一格 —— 不许因为一个加分项让整张卡片报错
-      value = null
-    }
-    onboardingCache.set(credential.session, { at: Date.now(), value })
-    return value
+    const key = credential.session
+    const hit = onboardingCache.get(key)
+    // 只有「取失败」才走 30s 短 TTL；合法「无可领」(value=null, failed=false) 缓存满 10 分钟
+    const hitTtl = hit && hit.failed ? ONBOARDING_FAIL_TTL_MS : ONBOARDING_TTL_MS
+    if (hit && Date.now() - hit.at < hitTtl) return hit.value
+    const pending = onboardingInflight.get(key)
+    if (pending) return pending
+    const task = (async () => {
+      let value = null
+      let failed = false
+      try {
+        const state = await fetchOnboarding(key)
+        value = _pure.onboardingWindow(state.tasks, state.total)
+      } catch {
+        // 拿不到就不画这一格 —— 不许因为一个加分项让整张卡片报错
+        value = null
+        failed = true
+      }
+      onboardingCache.set(key, { at: Date.now(), value, failed })
+      return value
+    })()
+    onboardingInflight.set(key, task)
+    try { return await task } finally { onboardingInflight.delete(key) }
   }
 
   /**
@@ -221,13 +237,56 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
     return quotaPatch(claim)
   }
 
-  const remember = async (provider, auth, patch) => {
+  const remember = async (provider, auth, patch, getAuth) => {
     if (!patch) return
-    const body = { ...(auth ?? {}), ...patch }
+    // 写回前重读最新凭据：慢 compute 期间签到/改别名可能已写入，用旧快照整体覆盖会抹掉它
+    let base = auth
+    if (getAuth) { try { base = (await getAuth()) ?? auth } catch { base = auth } }
+    const body = { ...(base ?? {}), ...patch }
     try {
       await client?.auth?.set?.({ path: { id: provider }, body })
     } catch (e) {
       log(`额头上限写回失败（不影响功能，只是下次多一次推导）：${e?.message ?? e}`, "warn")
+    }
+  }
+
+  // 目录拉取（models() 的真身）：团队身份同步 + liveModels + 失败兜底/短 TTL。
+  // 抽成闭包函数而非对象方法，避免依赖 `this`（宿主可能解构调用 models）。
+  const fetchModelsFor = async (credential, teamMode) => {
+    const fallback = staticModels()
+    if (teamMode && Date.now() >= teamSyncBox.downUntil) {
+      try {
+        if (await teamMode.sync(credential)) {
+          clearUsageCache()
+          catalog.delete(credential.session)
+        }
+      } catch (error) {
+        teamSyncBox.downUntil = Date.now() + 60_000
+        clearUsageCache()
+        log(`团队身份同步失败（不影响目录）：${error?.message ?? error}`, "warn")
+      }
+    }
+    try {
+      const models = await liveModels(credential.session, fallback)
+      catalog.set(credential.session, { at: Date.now(), models })
+      return models
+    } catch (error) {
+      // 登录被拒 → 标记账号。判据只能是 signIn:expired 或明确 401（不泛化正则）。
+      if (error?.signIn === "expired" || error?.status === 401) {
+        throw Object.assign(new Error("Loomy 登录已失效，请重新登录"), { signIn: "expired" })
+      }
+      // 有（哪怕过期的）真实缓存目录 → 用旧的，别退回静态表。
+      const stale = catalog.get(credential.session)
+      if (stale && !stale.static) {
+        log(`目录拉取失败，暂用缓存目录（${Math.round((Date.now() - stale.at) / 60000)} 分钟前）：${error?.message ?? error}`, "warn")
+        // 标失败短 TTL：持续故障期每次 models() 不再真打上游（BUG-4），30s 后才重试。
+        catalog.set(credential.session, { at: Date.now(), models: stale.models, failed: true })
+        return stale.models
+      }
+      log(`目录拉取失败，回退静态表：${error?.message ?? error}`, "warn")
+      // 失败短 TTL：兜底表缓存 30s，避免高频重试每次真打上游。static 标记区分「真实旧目录」与「静态兜底」。
+      catalog.set(credential.session, { at: Date.now(), models: fallback, failed: true, static: true })
+      return fallback
     }
   }
 
@@ -422,9 +481,14 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
 
         const value = await readUsage(credential)
 
-        // 把推导出来的当天上限记回凭据 → 下次 usage 零额外请求
-        const patch = quotaToRemember(value, credential)
-        if (patch) await remember(provider?.id ?? PROVIDER, auth, patch)
+        // 把推导出来的当天上限记回凭据 → 下次 usage 零额外请求。
+        // ⚠ 写回前重读最新凭据：readUsage 可能耗时数秒，期间签到若写入权威 quota，
+        //   用开头的旧快照判定+整体覆盖会把权威值抹掉（BUG-1）。quotaToRemember 另有
+        //   「凭据已有本业务日有效上限则推导值不覆盖」守卫双保险。
+        const freshAuth = await getAuth()
+        const freshCred = _pure.credentialOf(freshAuth) ?? credential
+        const patch = quotaToRemember(value, freshCred)
+        if (patch) await remember(provider?.id ?? PROVIDER, freshAuth, patch)
 
         const usage = publicUsage(value)
         // 新手任务：一次性可领的 1 万分，只做 aside 展示（不参与路由）。
@@ -466,7 +530,7 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
         if (claim.ok) {
           // 签到是拿到 `dailyQuota` 的**权威时刻**：记进凭据并清缓存，
           // 让卡片立刻反映新的上限（而不是等 60 秒 TTL）
-          await remember(provider?.id ?? PROVIDER, auth, quotaPatch(claim))
+          await remember(provider?.id ?? PROVIDER, auth, quotaPatch(claim), getAuth)
           clearUsageCache()
         }
 
@@ -477,9 +541,12 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
           const state = await fetchOnboarding(credential.session)
           const { claimed, failed } = await claimAllTasks(credential.session, state.tasks)
           onboardingCache.set(credential.session, { at: Date.now(), value: null })
-          if (claimed.length > 0) {
-            const gained = claimed.reduce((n, x) => n + x.points, 0)
-            log(`新手任务领到 ${claimed.length} 项（+${gained} 分）${failed.length ? `，${failed.length} 项失败` : ""}`)
+          // alreadyCompleted 的项重复领取也回 200，但**没有新积分** ——
+          // 计入 gained 会虚报（如 +10000）。只统计真正新领到的。
+          const fresh = claimed.filter((x) => !x.alreadyCompleted)
+          if (fresh.length > 0) {
+            const gained = fresh.reduce((n, x) => n + (Number(x.points) || 0), 0)
+            log(`新手任务领到 ${fresh.length} 项（+${gained} 分）${failed.length ? `，${failed.length} 项失败` : ""}`)
             extras.push(`新手任务 +${gained} 分`)
             clearUsageCache()
           }
@@ -521,60 +588,31 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
       name: PROVIDER_NAME,
 
       async models(provider, { auth } = {}) {
-        const fallback = staticModels()
         const credential = _pure.credentialOf(auth)
-        if (!credential) return fallback
+        if (!credential) return staticModels()
 
-        // ⚠ 缓存命中**直接返回，零网络请求**。
+        // ⚠ 缓存命中**直接返回，零网络请求**（静态兜底表也只在真要兜底时才构建）。
         //   以前 teamMode.sync 在缓存判断之前执行 —— 每次 models 刷新（哪怕缓存
         //   新鲜）都要打一次 GET /user/identity，而它一失败（本机实测宿主内 DNS
         //   对 loomyad.xunfei.cn 间歇性 ENOTFOUND）整个 models 调用就 throw，
         //   magpie 随即高频重试，把一次几秒的 DNS 抖动放大成上百条错误日志
         //   （2026-12-03 起实测：单次爆发 128 条 / 20 秒）。
         const hit = catalog.get(credential.session)
-        if (hit && Date.now() - hit.at < CATALOG_TTL_MS) return hit.models
+        const hitTtl = hit?.failed ? CATALOG_FAIL_TTL_MS : CATALOG_TTL_MS
+        // 团队开关被拨动（本地读数变化，零网络）→ 即便缓存新鲜也要先 sync 切换服务端身份，
+        // 否则 immediate:true 的重拉命中新鲜缓存、身份最长 10 分钟不生效（BUG-2 / 坑 #22）。
+        const toggled = teamMode?.optionToggled?.(credential) === true
+        if (hit && Date.now() - hit.at < hitTtl && !toggled) return hit.models
 
-        // 团队身份同步是**辅助项**：只在目录真正过期时才做，失败不致命。
-        // 以前这里 catch 后直接 throw —— 身份接口抖动一次，模型目录整片挂掉。
-        // 现在失败只清一次缓存并记日志，继续用缓存/静态表兜底。
-        // 另加 60 秒熔断：身份接口不可用时（本机实测宿主内会整段 20 秒超时），
-        // 别让每次目录刷新都白等一轮。
-        if (teamMode && Date.now() >= teamSyncDownUntil) {
-          try {
-            if (await teamMode.sync(credential)) {
-              clearUsageCache()
-              catalog.delete(credential.session)
-            }
-          } catch (error) {
-            teamSyncDownUntil = Date.now() + 60_000
-            clearUsageCache()
-            log(`团队身份同步失败（不影响目录）：${error?.message ?? error}`, "warn")
-          }
-        }
-
+        // 并发去重：同一 session 的多次 models() 共用一次拉取（卡片 + 路由组同时刷）。
+        const pending = modelsInflight.get(credential.session)
+        if (pending) return pending
+        const task = fetchModelsFor(credential, teamMode)
+        modelsInflight.set(credential.session, task)
         try {
-          const models = await liveModels(credential.session, fallback)
-          catalog.set(credential.session, { at: Date.now(), models })
-          return models
-        } catch (error) {
-          // 登录被拒 → 标记账号（magpie 会提示重新登录）。
-          // ⚠ 判据只能是 signIn:expired 或明确的 401 状态码 —— api.mjs 的
-          //   ensureSuccess/isAuthErrorCode 只在这两种真实失效时打标。
-          //   以前用 /401|403|登录|失效/ 泛化正则会误伤「模型需要 premium token」
-          //   这类模型级错误（skill §1 铁律 7），已移除。
-          if (error?.signIn === "expired" || error?.status === 401) {
-            throw Object.assign(new Error("Loomy 登录已失效，请重新登录"), { signIn: "expired" })
-          }
-          // 拉取失败但手里有（哪怕过期的）缓存目录 → 用旧的，别退回静态表：
-          // 目录内容几小时才变一次，10 分钟前的目录远比静态兜底表准确，
-          // 也避免「瞬时 DNS 抖动 → 卡片模型列表跳变」。
-          const stale = catalog.get(credential.session)
-          if (stale) {
-            log(`目录拉取失败，暂用缓存目录（${Math.round((Date.now() - stale.at) / 60000)} 分钟前）：${error?.message ?? error}`, "warn")
-            return stale.models
-          }
-          log(`目录拉取失败，回退静态表：${error?.message ?? error}`, "warn")
-          return fallback
+          return await task
+        } finally {
+          if (modelsInflight.get(credential.session) === task) modelsInflight.delete(credential.session)
         }
       },
     },
@@ -620,6 +658,14 @@ export const _internal = {
   fetchInviteCodes,
   bindInviteCode,
   fetchActivation,
-  pickInviteFor: (session) => pickInviteFor(session),
-  collectInviteCandidates: (s) => collectInviteCandidates(s),
+  // 测试隔离用：清空挂 globalThis 的共享缓存/熔断态（陷阱 #90 的副作用）。
+  resetCaches: () => {
+    globalThis[Symbol.for("loomy.catalog")]?.clear()
+    globalThis[Symbol.for("loomy.models.inflight")]?.clear()
+    globalThis[Symbol.for("loomy.onboarding")]?.clear()
+    globalThis[Symbol.for("loomy.onboarding.inflight")]?.clear()
+    const tb = globalThis[Symbol.for("loomy.teamSync")]
+    if (tb) tb.downUntil = 0
+    clearUsageCache()
+  },
 }

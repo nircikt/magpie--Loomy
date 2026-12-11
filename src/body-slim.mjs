@@ -20,16 +20,21 @@ function messageKey(message) {
   // ⚠ 工具调用/结果是有状态配对：助手发 tool_calls 时 content 通常为空，
   //   tool 消息的 content 也可能恰好相同。只按 role+content 判重会把
   //   第二条工具调用连同它的结果整段删掉（实测 4 条 → 2 条）。
-  //   把 tool_calls / tool_call_id 一并纳入键：id 不同 = 不同消息。
+  //   把 tool_calls / tool_call_id / legacy function_call / name 一并纳入键：
+  //   任一不同 = 不同消息（name 区分 function 角色的不同函数结果）。
   const toolState = message?.tool_calls != null
     ? JSON.stringify(message.tool_calls)
     : (message?.tool_call_id != null ? String(message.tool_call_id) : "")
-  return role + "\u0000" + content + "\u0000" + toolState
+  const fnCall = message?.function_call != null ? JSON.stringify(message.function_call) : ""
+  const name = typeof message?.name === "string" ? message.name : ""
+  return role + "\u0000" + content + "\u0000" + toolState + "\u0000" + fnCall + "\u0000" + name
 }
 
 /** 这条消息是否携带工具状态——携带者一律不参与任何去重。 */
 function hasToolState(message) {
-  return message?.tool_calls != null || message?.tool_call_id != null
+  return message?.tool_calls != null || message?.tool_call_id != null ||
+    message?.function_call != null || message?.role === "function" ||
+    (typeof message?.name === "string" && message.name !== "")
 }
 
 /** 纯函数：折叠可证明重复的消息。返回新数组或原数组（引用相等 = 没改动）。 */
@@ -58,6 +63,10 @@ export function dedupeMessages(messages) {
     if (isSystem) {
       if (seenSystem.has(key)) {
         changed = true // ② 重复 system
+        // ⚠ 被跳过的 system 也要推进相邻判重链：否则它后面的 user 会与
+        //   **更前面**那条 user 比相邻，把合法的第二轮误判成重复砍掉
+        //   （[sysA,userX,sysA,userX,userY] 里第二个 userX 被误删）。
+        prevKey = key
         continue
       }
       seenSystem.add(key)
@@ -94,7 +103,10 @@ export function dedupeMessages(messages) {
  */
 export function slimChatBody(bodyText, { minBytes = 1024 } = {}) {
   if (typeof bodyText !== "string" || !bodyText) return null
-  if (bodyText.length < minBytes) return null
+  // ⚠ 阈值按**字节**而非 UTF-16 码元：中文正文 400 字 = 1200 字节，
+  //   用 String.length(400) 会漏掉 1024B–3KB 区间的多字节正文（少省积分）。
+  const bytes = typeof Buffer !== "undefined" ? Buffer.byteLength(bodyText, "utf8") : bodyText.length
+  if (bytes < minBytes) return null
 
   let body
   try {

@@ -202,7 +202,7 @@ test("同页今日 + 昨日：停在这一页，但该页的今日记录仍然�
 
 // ── ⑦ 上游信封异常：list 不是数组时不许崩，也不许编造 ─────────────────
 
-test("上游 list 形状不对时按空页处理，不崩、不编造消耗", async () => {
+test("上游 list 形状不对（畸形页）→ partial，不崩、不编造消耗", async () => {
   const calls = []
   const fetcher = async (url) => {
     calls.push(String(url))
@@ -215,9 +215,11 @@ test("上游 list 形状不对时按空页处理，不崩、不编造消耗", as
 
   const out = await fetchDailyLedger("session-unused", TODAY, fetcher)
 
-  assert.equal(out.partial, false)
+  // 畸形页（list 不是数组）不能当「空流水＝消耗 0」收尾：那会把上游故障/字段漂移
+  // 误报成「今天没花分」，上限于是被当成当前余额固化。必须 partial（宁缺毋谎）。
+  assert.equal(out.partial, true)
   assert.equal(out.consumed, 0)
-  assert.equal(out.today, false)
+  assert.equal("today" in out, false)
   assert.equal(calls.length, 1)
 })
 

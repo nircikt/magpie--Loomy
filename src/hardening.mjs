@@ -31,8 +31,8 @@ export function redact(text, extra = []) {
     const value = String(secret ?? "").trim()
     if (value.length >= 8) out = out.split(value).join("***")
   }
-  // 手机号：只留前 3 后 4
-  out = out.replace(/\b(1[3-9]\d)\d{4}(\d{4})\b/g, "$1****$2")
+  // 手机号：只留前 3 后 4；认 +86/86 前缀，用非数字边界（不靠 \b，数字串内部无 \b）
+  out = out.replace(/(?<!\d)(?:\+?86)?(1[3-9]\d)\d{4}(\d{4})(?!\d)/g, "$1****$2")
   return out
 }
 

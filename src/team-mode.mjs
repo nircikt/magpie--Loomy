@@ -56,10 +56,19 @@ export function createTeamModeController({ readOption }) {
     accounts.set(key, { teams: joined(verified), current: desired, target, optionOn })
     return true
   }
+  const keyOf = (credential) => createHash("sha256").update(credential.uid || credential.session).digest("hex")
   return {
     options,
+    // 本地（零网络）判断用户是否拨动了开关：宿主读数与上次记录不同即为拨动。
+    // 首次观察（无记录）返回 false —— 交给正常 sync，不在缓存命中前抢跑误切身份。
+    optionToggled(credential) {
+      const previous = accounts.get(keyOf(credential))
+      // 无记录（首次观察）或无团队（开关根本不显示，宿主读数无意义）→ 不算拨动
+      if (!previous || !previous.teams.length) return false
+      return (readOption() === true) !== previous.optionOn
+    },
     async sync(credential, fetcher = fetch) {
-      const key = createHash("sha256").update(credential.uid || credential.session).digest("hex")
+      const key = keyOf(credential)
       const pending = (inFlight.get(key) ?? Promise.resolve()).catch(() => {}).then(() => apply(credential, key, fetcher))
       inFlight.set(key, pending)
       try { return await pending } finally {

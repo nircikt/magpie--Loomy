@@ -323,7 +323,7 @@ test("rewriteTooLongRefusal: 无回声的常规信封照常改写 message", asyn
   assert.ok((await out.json()).error.message.startsWith("上下文超出长度限制"))
 })
 
-test("rewriteTooLongRefusal: 小请求体的同款文案仍���瞬时错误 → 502（不改写）", async () => {
+test("rewriteTooLongRefusal: 小请求体的同款文案仍是瞬时错误 → 502（不改写）", async () => {
   const { rewriteTooLongRefusal } = await import("../src/chat.mjs")
   const res = new Response(JSON.stringify({ error: { message: "内容太长了，请精简输入或开启新对话" } }), { status: 400, headers: { "Content-Type": "application/json" } })
   const out = await rewriteTooLongRefusal(res, 1000)
@@ -344,7 +344,7 @@ test("classifyUpstream: 回声字段含『余额不足/繁忙』但上游 messag
   assert.equal(classifyUpstream(429, echoMoney), "rate")
 })
 
-test("classifyUpstream: 全部真实形态仍命中（message/desc/裸文本/HTML/��器标记）", async () => {
+test("classifyUpstream: 全部真实形态仍命中（message/desc/裸文本/HTML/容器标记）", async () => {
   const { classifyUpstream } = await import("../src/resilience.mjs")
   assert.equal(classifyUpstream(400, JSON.stringify({ error: { message: "积分余额不足" } })), "money")
   assert.equal(classifyUpstream(400, JSON.stringify({ code: "x", desc: "积分余额不足，请获取积分" })), "money")

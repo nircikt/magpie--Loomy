@@ -10,7 +10,7 @@
 | session / 签名密钥**永不**出现在日志、错误消息、响应头 | `src/hardening.mjs` 的 `redact()`，`chat.mjs`/`api.mjs` 的所有错误路径都过它 | `node --test tests/security.test.mjs` 里「错误消息不许带 session」用例 |
 | 凭据只在 `getAuth()` 作用域内读，不跨账号 | `index.mjs` 每个钩子各取一次 `getAuth()` | 代码审查 + `getAuth` 无全局缓存 |
 | 伪造 refresh_token 一律禁止 | `auth.refresh()` 恒 `undefined` | 过期就报 `signIn: "expired"`，不假装能续 |
-| 凭据不落盘到插件目录 | 插件不写盘（除 magpie 自己的凭据库） | `grep -rn "writeFile" src/` 应为空 |
+| 凭据不落盘到插件目录 | 插件不写盘（除 magpie 自己的凭据库） | `grep -rn "writeFile" src/` 只命中 invite-store.mjs（邀请码库，无凭据） |
 
 ## 2. 网络：只连两个官方域
 
@@ -50,7 +50,7 @@
 | body 透传 | 不解析、不改写调用方 messages（除 `src/prompt.mjs` 的官方 soul prompt 剥离），保持流式原样透传 |
 | 图片 | 仅接受 `data:` URI 形态；不做远程 URL 抓取（避免 SSRF） |
 | 错误体 | 只读取前 8 KiB 做分类，不整份缓存进内存 |
-| 超时 | 常规请求 20s / 聊天 300s，都带 `AbortSignal`；SSE 首字后若 60s 无新 `data:` 行（`LOOMY_SSE_IDLE_MS` 可调），空闲看门狗主动断流，`: keepalive` 不续期；SSE 头已到却一个 `data:` 都不吐时由首帧看门狗 120s（`LOOMY_SSE_FIRST_MS` 可调）兜底，不等 300s。判据：`node --test tests/sse-idle.test.mjs` |
+| 超时 | 常规请求 20s / 聊天 300s，都带 `AbortSignal`；SSE 首字后若 60s 无新 `data:` 行（`LOOMY_SSE_IDLE_MS` 可调），空闲看门狗主动断流，`: keepalive` 不续期；SSE 头已到却一个 `data:` 都不吐时由首帧看门狗 240s（`LOOMY_SSE_FIRST_MS` 可调）兜底，不等 300s。判据：`node --test tests/sse-idle.test.mjs` |
 
 ## 6. 仓库卫生
 

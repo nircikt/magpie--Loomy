@@ -37,15 +37,17 @@ function stubFetch(t) {
   return calls
 }
 
-const call = (headers = {}, bodyText = body, url = CHAT_URL) =>
-  chatFetch({
+const call = async (headers = {}, bodyText = body, url = CHAT_URL) => {
+  const res = await chatFetch({
     input: url,
     init: { method: "POST", body: bodyText, headers },
     credential: null,
     session: "S-tracing",
     usageValue: undefined,
   })
-
+  try { await res.body?.cancel?.() } catch {}
+  return res
+}
 // ── ① 形态 ─────────────────────────────────────────────────────────
 
 test("traceparent 是 W3C 形态：00-<32hex>-<16hex>-01", () => {
@@ -165,14 +167,14 @@ test("图片兜底重发复用同一条消息的 ChatId / MsgId", async (t) => {
     ],
   })
 
-  await chatFetch({
+  const imgRes = await chatFetch({
     input: CHAT_URL,
     init: { method: "POST", body: imageBody, headers: { "x-loomy-session": "sess-img" } },
     credential: null,
     session: "S-tracing",
     usageValue: undefined,
   })
-
+  try { await imgRes.body?.cancel?.() } catch {}
   assert.equal(calls.length, 2, "应当恰好重发一次")
   assert.equal(calls[1].headers.get("ChatId"), calls[0].headers.get("ChatId"), "同一条消息必须同一个 ChatId")
   assert.equal(calls[1].headers.get("MsgId"), calls[0].headers.get("MsgId"), "同一条消息必须同一个 MsgId")

@@ -38,6 +38,7 @@ import {
   busyDelayMs,
   classifyUpstream,
   isConnectionLayerFailure,
+  isPreConnectionFailure,
   retryAfterMs,
   secondsUntilReset,
   shouldRetry,
@@ -89,8 +90,11 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
   }
 
   let model = ""
+  let wantsStream = false
   try {
-    model = JSON.parse(bodyText)?.model ?? ""
+    const parsedBody = JSON.parse(bodyText)
+    model = parsedBody?.model ?? ""
+    wantsStream = parsedBody?.stream === true
   } catch {
     // 非 JSON body：原样透传
   }
@@ -120,11 +124,41 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
   }
 
   // 重发与首发必须用**完全相同**的 headers / method / signal —— 只换 body。
-  // signal 在这里先定下来（不留在 fetch 参数里），否则重发会各自造一个新的超时。
   const method = init?.method ?? (isRequest ? input.method : "POST")
   const callerSignal = init?.signal ?? (isRequest ? input.signal : null)
-  const signal = callerSignal ?? AbortSignal.timeout(CHAT_TIMEOUT_MS)
   const target = url
+  assertUpstream(target) // 出站白名单：token 双头绝不能因为 URL 注入送到第三方（先于计时器，抛错不留定时器）
+
+  // ⚠ 自带总超时，**不依赖宿主 signal 是否存在**（skill C3/C5）：
+  //   旧实现 `callerSignal ?? AbortSignal.timeout(...)` 在宿主给了 signal 时
+  //   300s 兜底永不创建；且宿主注入的 fetch 可能吞 AbortSignal，光靠 signal
+  //   无法落定。这里用一个本地 controller 合并「调用方取消 + 插件总超时」，
+  //   并对 fetch 再套一层 Promise.race —— 即便 fetch 吞 signal，到点也拒绝。
+  const ctl = new AbortController()
+  const isWrite = method !== "GET" && method !== "HEAD"
+  const timeoutError = () => Object.assign(new Error("Loomy 请求超时"), { name: "TimeoutError" })
+  if (callerSignal?.aborted) {
+    throw callerSignal.reason ?? Object.assign(new Error("aborted"), { name: "AbortError" })
+  }
+  const onCallerAbort = () => ctl.abort(callerSignal?.reason ?? Object.assign(new Error("aborted"), { name: "AbortError" }))
+  callerSignal?.addEventListener?.("abort", onCallerAbort, { once: true })
+  const deadlineTimer = setTimeout(() => ctl.abort(timeoutError()), CHAT_TIMEOUT_MS)
+  deadlineTimer.unref?.() // 即便某条早退路径漏清，也不让进程干等 300s
+  const signal = ctl.signal
+  /** fetch 吞 signal 时的兜底：signal 一 abort 立刻拒绝（不等 fetch 自己落定）。 */
+  const raceAbort = (promise) => new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? timeoutError())
+    if (signal.aborted) { onAbort(); return }
+    signal.addEventListener("abort", onAbort, { once: true })
+    promise.then(
+      (v) => { signal.removeEventListener("abort", onAbort); resolve(v) },
+      (e) => { signal.removeEventListener("abort", onAbort); reject(e) },
+    )
+  })
+  const cleanupDeadline = () => {
+    clearTimeout(deadlineTimer)
+    callerSignal?.removeEventListener?.("abort", onCallerAbort)
+  }
 
   // headers：Request 自带头打底，init.headers 覆盖（与原 `new Request(input, init)` 的合并等价，
   // 但不构造新 Request、不动 input.body）。
@@ -182,9 +216,8 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
     return new Headers(headers)
   }
 
-  assertUpstream(target) // 出站白名单：token 双头绝不能因为 URL 注入送到第三方
   const sendOnce = (body, { renewTracing = false, proxy = undefined } = {}) =>
-    fetcher(target, {
+    raceAbort(fetcher(target, {
       ...(init ?? {}),
       method,
       headers: headersFor(renewTracing),
@@ -192,122 +225,206 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
       ...(proxy ? { proxy } : {}),
       redirect: "error", // 不吃 30x 带凭据跳转（docs/security.md §2）
       signal,
-    })
+    }))
 
-  // ── 发送 + 上游失败分层（详见 `src/resilience.mjs` 顶部）──────────────────
-  //
-  // ⚠ 只读 400 / 429 / 5xx 的响应体（都很小）。2xx 一律不碰 —— 那是 SSE 干流。
-  let response
-  let busyRetries = 0
-  let spentBackoffMs = 0
-  let connRetries = 0
-  let attempt = 0
-  const proxyRetry = configuredProxy()
-  while (true) {
-    try {
-      // 忙重试与连接层重试都要换一份新的 traceparent（另一条投递）；
-      // 图片形态重发（②'）才复用同一条消息的追踪头。
-      response = await sendOnce(bodyText, {
-        renewTracing: attempt > 0 || connRetries > 0,
-        proxy: connRetries > 0 ? proxyRetry : undefined,
-      })
-    } catch (error) {
-      // 只有**调用方**主动取消才往外抛；本插件自己的超时按上游失败处理
-      if (callerSignal?.aborted) throw error
-      // ④' 连接层失败（DNS 解析 / 拒连 / 重置）有界重试一次：
-      //   宿主进程内对 loomyad.xunfei.cn 的 DNS 会间歇性 ENOTFOUND，毫秒级失败，
-      //   短退避重试一次就能救回；设了 `LOOMY_PROXY` 时这次重试走代理（代理侧解析
-      //   域名，绕开宿主 DNS）；超时则**不重试**（已经等过一轮，重试=翻倍耗时），
-      //   直接按 504 交回宿主换号。
-      if (connRetries < 1 && isConnectionLayerFailure(error)) {
-        connRetries += 1
-        await sleep(150, callerSignal)
-        continue
-      }
-      return networkFailure(error)
-    }
-
-    if (!INSPECT_STATUS.has(response.status)) break
-
-    const text = await peekErrorText(response)
-    const kind = classifyUpstream(response.status, text)
-
-    // 「积分余额不足」：账号级、今天之内不会自己好 ⇒ 429 + 到重置点的 Retry-After
-    if (kind === "money") return vendorOutOfPoints(text, response.status)
-
-    // 认不出的 429 是真限流：原样透传，让宿主按它自己的退避表处理
-    if (!shouldRetry(response.status, kind)) break
-
-    // 忙 / 5xx：当场退避重试。次数或预算用尽就交回宿主（别把用户拖在这里）
-    const nextWait = retryAfterMs(response) ?? busyDelayMs(attempt)
-    const outOfAttempts = attempt + 1 >= BUSY_ATTEMPTS
-    const outOfBudget = nextWait > BUSY_MAX_WAIT_MS || spentBackoffMs + nextWait > BUSY_BUDGET_MS
-    if (outOfAttempts || outOfBudget) {
-      return await busyGiveUp(text, response, busyRetries + 1)
-    }
-    spentBackoffMs += nextWait
-    busyRetries += 1
-    await sleep(nextWait, callerSignal)
-    attempt += 1
-  }
-
-  // 重试过才拿到的好响应：留个排障头（改 body 时不能，2xx 只加头）
-  if (busyRetries > 0 && response.ok) response = withBusyRetryHeader(response, busyRetries)
-
-  // ②' 图片格式兜底（实测 2026-11-08）：网关的后端路由会漂移 —— 同一个 model 名
-  //    不一定落同一个后端，而讯飞自研后端（iflytek-spark-loomy / alibaba-dashscope）
-  //    对 `image_url` 一律整条 400。模型名没命中判据时，这里按**文案**认。
-  //
-  //    只在「400 + 命中文案 + 本次 body 里确实有 data URI 图片 + 尚未改写过」时重发，
-  //    且**只重发一次**：重发还失败就把第二次的 Response 原样交回去（不再加工）。
-  if (!alreadyTagged && (await isImageFormatRefusal(response))) {
-    const retryBody = taggedBody(bodyText)
-    if (retryBody !== null) {
+  try {
+    // ── 发送 + 上游失败分层（详见 `src/resilience.mjs` 顶部）──────────────────
+    //
+    // ⚠ 只读 400 / 429 / 5xx 的响应体（都很小）。2xx 一律不碰 —— 那是 SSE 干流。
+    let response
+    let busyRetries = 0
+    let spentBackoffMs = 0
+    let connRetries = 0
+    let attempt = 0
+    const proxyRetry = configuredProxy()
+    while (true) {
       try {
-        const retried = await sendOnce(retryBody)
-        response = withImageRetryHeader(retried)
+        // 忙重试与连接层重试都要换一份新的 traceparent（另一条投递）；
+        // 图片形态重发（②'）才复用同一条消息的追踪头。
+        response = await sendOnce(bodyText, {
+          renewTracing: attempt > 0 || connRetries > 0,
+          proxy: connRetries > 0 ? proxyRetry : undefined,
+        })
       } catch (error) {
+        // 只有**调用方**主动取消才往外抛；本插件自己的超时按上游失败处理
         if (callerSignal?.aborted) throw error
-        // 重发没拿到响应：把第一次的 400 交回去 —— 它才是上游的真实回答
+        // ④' 连接层失败有界重试一次。⚠ 写端点（POST）只对**请求发出前**的码
+        //   （ENOTFOUND/ECONNREFUSED/UND_ERR_CONNECT）重试：ECONNRESET/EPIPE 等
+        //   可能在上游已收到并处理后才发生，重发 = 双倍计费（skill §P3.5/A8）。
+        //   只读 GET 仍可用更宽的连接层判据（无计费副作用）。
+        const connOk = isWrite ? isPreConnectionFailure(error) : isConnectionLayerFailure(error)
+        if (connRetries < 1 && connOk) {
+          connRetries += 1
+          await sleep(150, callerSignal)
+          continue
+        }
+        return networkFailure(error)
+      }
+
+      if (!INSPECT_STATUS.has(response.status)) break
+
+      const text = await peekErrorText(response)
+      const kind = classifyUpstream(response.status, text)
+
+      // 「积分余额不足」：账号级、今天之内不会自己好 ⇒ 429 + 到重置点的 Retry-After
+      if (kind === "money") return vendorOutOfPoints(text, response.status)
+
+      // 认不出的 429 是真限流：原样透传，让宿主按它自己的退避表处理
+      if (!shouldRetry(response.status, kind)) break
+
+      // 忙（429/503）：当场退避重试。次数或预算用尽就交回宿主（别把用户拖在这里）
+      const nextWait = retryAfterMs(response) ?? busyDelayMs(attempt)
+      const outOfAttempts = attempt + 1 >= BUSY_ATTEMPTS
+      const outOfBudget = nextWait > BUSY_MAX_WAIT_MS || spentBackoffMs + nextWait > BUSY_BUDGET_MS
+      if (outOfAttempts || outOfBudget) {
+        return await busyGiveUp(text, response, busyRetries + 1)
+      }
+      spentBackoffMs += nextWait
+      busyRetries += 1
+      await sleep(nextWait, callerSignal)
+      attempt += 1
+    }
+
+    // 重试过才拿到的好响应：留个排障头（改 body 时不能，2xx 只加头）
+    if (busyRetries > 0 && response.ok) response = withBusyRetryHeader(response, busyRetries)
+
+    // ②' 图片格式兜底（实测 2026-11-08）：网关的后端路由会漂移 —— 同一个 model 名
+    //    不一定落同一个后端，而讯飞自研后端（iflytek-spark-loomy / alibaba-dashscope）
+    //    对 `image_url` 一律整条 400。模型名没命中判据时，这里按**文案**认。
+    //
+    //    只在「400 + 命中文案 + 本次 body 里确实有 data URI 图片 + 尚未改写过」时重发，
+    //    且**只重发一次**：重发还失败就把第二次的 Response 原样交回去（不再加工）。
+    if (!alreadyTagged && (await isImageFormatRefusal(response))) {
+      const retryBody = taggedBody(bodyText)
+      if (retryBody !== null) {
+        try {
+          const retried = await sendOnce(retryBody)
+          response = withImageRetryHeader(retried)
+        } catch (error) {
+          if (callerSignal?.aborted) throw error
+          // 重发没拿到响应：把第一次的 400 交回去 —— 它才是上游的真实回答
+        }
       }
     }
-  }
 
-  // ③ 只有 JSON 响应才解析业务码；SSE 原样透传
-  const contentType = (response.headers.get("content-type") ?? "").toLowerCase()
-  if (contentType.includes("application/json")) {
-    const payload = await response.clone().json().catch(() => null)
-    if (payload !== null && isAuthErrorCode(businessCode(payload))) {
-      // 上游鉴权失效回的是 **200** + `{"code":"100002"}`（2026-12-10 实测，不是 401）。
-      // 原样交回 200 会把错误信封当成模型回答喂给 agent（A1 头号灾难），
-      // 必须换成 401 —— 宿主据此标记账号并要求重新登录，与 api.mjs 的 signInExpired 一致。
-      const headers = new Headers(response.headers)
-      headers.set("X-Magpie-Sign-In", "expired") // 双保险：宿主也读这个头
-      headers.delete("content-length")
-      headers.delete("content-encoding")
-      // 错误信封可能把请求头回声进 message → 脱敏后再交回（docs/security.md §1）
-      const safeText = redact(await response.clone().text().catch(() => ""))
-      return new Response(safeText, { status: 401, statusText: "Unauthorized", headers })
+    // ③ 只有 JSON 响应才解析业务码；SSE 原样透传
+    const contentType = (response.headers.get("content-type") ?? "").toLowerCase()
+    if (contentType.includes("application/json")) {
+      const payload = await response.clone().json().catch(() => null)
+      // 只对 **200** 做信封归一：非 200（429/5xx/400）的错误体是预期的，
+      // 保留原状态码透传（上面循环已分类忙/没钱），不能把 429 误改写成 502。
+      if (payload !== null && response.status === 200) {
+        const code = businessCode(payload)
+        if (isAuthErrorCode(code)) {
+          // 上游鉴权失效回的是 **200** + `{"code":"100002"}`（2026-12-10 实测，不是 401）。
+          // 原样交回 200 会把错误信封当成模型回答喂给 agent（A1 头号灾难），
+          // 必须换成 401 —— 宿主据此标记账号并要求重新登录，与 api.mjs 的 signInExpired 一致。
+          const headers = new Headers(response.headers)
+          headers.set("X-Magpie-Sign-In", "expired") // 双保险：宿主也读这个头
+          headers.delete("content-length")
+          headers.delete("content-encoding")
+          const safeText = redact(await response.clone().text().catch(() => ""))
+          return new Response(safeText, { status: 401, statusText: "Unauthorized", headers })
+        }
+        // ③' 200 + 非鉴权业务错误信封 / OpenAI 风格 error 对象：不能当正文吞（A1/O12）。
+        const errField = payload?.error
+        const errIsObject = errField != null && typeof errField === "object" && !Array.isArray(errField) && Object.keys(errField).length > 0
+        const hasError = (code && code !== "000000") ||
+          errIsObject || (typeof errField === "string" && errField.trim())
+        if (hasError) {
+          const text = await response.clone().text().catch(() => "")
+          const kind = classifyUpstream(200, text)
+          if (kind === "money") return vendorOutOfPoints(text, 200)
+          // 200 信封里的「忙」要翻成 503（不是把 200 原样交回）：busyGiveUp 对
+          // 非 429/529 会原样透传状态码，故这里喂它一个 429 视图，走它的 503 分支。
+          if (kind === "busy") return busyGiveUp(text, { status: 429, headers: response.headers, statusText: "Too Many Requests" }, 0)
+          // 认不出的业务错误：502（上游给了明确错误体），脱敏后交回
+          const headers = new Headers(response.headers)
+          headers.delete("content-length")
+          headers.delete("content-encoding")
+          headers.set("x-magpie-sign-in", "kept")
+          return new Response(redact(text), { status: 502, statusText: "Bad Gateway", headers })
+        }
+        // ③'' 非流式 200 空 choices / 空正文假成功守卫（N6/A9）。reasoning-only 不算空。
+        if (Array.isArray(payload.choices)) {
+          if (payload.choices.length === 0) return emptyContentResponse()
+          const allEmpty = payload.choices.every((c) => {
+            const m = c?.message ?? c?.delta ?? {}
+            const hasContent = typeof m.content === "string" && m.content.trim() !== ""
+            const hasTools = Array.isArray(m.tool_calls) && m.tool_calls.length > 0
+            const hasReasoning = typeof m.reasoning_content === "string" && m.reasoning_content.trim() !== ""
+            return !hasContent && !hasTools && !hasReasoning
+          })
+          if (allEmpty) return emptyContentResponse()
+          // ③''' stream:true 却收到合法非流式完成体 → 折成 SSE（C1③），否则 AI SDK 等流报 did not stream。
+          if (wantsStream) return foldCompletionToSse(payload)
+        }
+      }
     }
+
+    // ⑤ 上游用 400 说「内容太长了」，但**它并不总是真的超长**（实测 2026-10-30）：
+    //    同一天里 838,400 token 的请求成功，373,924 token 的却被这样拒绝；
+    //    同一时段还有 `429 模型服务当前繁忙` —— 这条 400 更像过载时的通用文案。
+    //
+    //    所以按**请求体大小**分流，而不是一律当长度问题：
+    //      · 请求体远小于模型声明上限 ⇒ 不是长度问题 ⇒ 502（magpie 换号重试，几秒钟）
+    //      · 请求体确实很大        ⇒ 真是长度问题 ⇒ 改写成 `tooLongRe` 认得的中文写法
+    //        （magpie 据此让 agent 压缩上下文，而不是整轮失败）
+    const tooLong = await rewriteTooLongRefusal(response, bodyText.length)
+    if (tooLong) return tooLong
+
+    // 上游错误体原样透传前统一脱敏：docs/security.md §1 承诺 session/手机号
+    // 不出现在错误信息里；上游一旦把请求头回声进 message 就必须抹掉。
+    const safeResponse = await redactErrorResponse(response)
+    // 流式空闲看门狗：只包装流、不缓冲（首字节后无真实 data: 会挂死，
+    // 300s 总超时太久）。包装后仍是实时透传。
+    return withIdleWatchdog(safeResponse)
+  } finally {
+    cleanupDeadline()
   }
+}
 
-  // ⑤ 上游用 400 说「内容太长了」，但**它并不总是真的超长**（实测 2026-10-30）：
-  //    同一天里 838,400 token 的请求成功，373,924 token 的却被这样拒绝；
-  //    同一时段还有 `429 模型服务当前繁忙` —— 这条 400 更像过载时的通用文案。
-  //
-  //    所以按**请求体大小**分流，而不是一律当长度问题：
-  //      · 请求体远小于模型声明上限 ⇒ 不是长度问题 ⇒ 502（magpie 换号重试，几秒钟）
-  //      · 请求体确实很大        ⇒ 真是长度问题 ⇒ 改写成 `tooLongRe` 认得的中文写法
-  //        （magpie 据此让 agent 压缩上下文，而不是整轮失败）
-  const tooLong = await rewriteTooLongRefusal(response, bodyText.length)
-  if (tooLong) return tooLong
+/** 非流式 200 空回答：502 upstream_error（让宿主换号/重试，而不是把空当成功）。 */
+function emptyContentResponse() {
+  return jsonResponse(502, {
+    error: {
+      message: "Loomy 上游返回了空回答（无正文、无工具调用）",
+      type: "upstream_error",
+      code: "upstream_error",
+      status: 502,
+    },
+  })
+}
 
-  // 上游错误体原样透传前统一脱敏：docs/security.md §1 承诺 session/手机号
-  // 不出现在错误信息里；上游一旦把请求头回声进 message 就必须抹掉。
-  const safeResponse = await redactErrorResponse(response)
-  // 流式空闲看门狗：只包装流、不缓冲（首字节后无真实 data: 会挂死，
-  // 300s 总超时太久）。包装后仍是实时透传。
-  return withIdleWatchdog(safeResponse)
+/** 把合法非流式完成体折成 SSE chunk 序列（delta 形态、tool_calls 带 index、补 usage 帧、[DONE]）。 */
+function foldCompletionToSse(payload) {
+  const encoder = new TextEncoder()
+  const choices = Array.isArray(payload.choices) ? payload.choices : []
+  const frames = []
+  for (const choice of choices) {
+    const msg = choice?.message ?? {}
+    const delta = { role: "assistant" }
+    if (typeof msg.content === "string" && msg.content) delta.content = msg.content
+    if (typeof msg.reasoning_content === "string" && msg.reasoning_content) delta.reasoning_content = msg.reasoning_content
+    if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
+      delta.tool_calls = msg.tool_calls.map((t, i) => ({ ...t, index: t.index ?? i }))
+    }
+    frames.push({
+      id: payload.id, object: "chat.completion.chunk", created: payload.created ?? Math.floor(Date.now() / 1000),
+      model: payload.model, choices: [{ index: choice.index ?? 0, delta, finish_reason: choice.finish_reason ?? null }],
+    })
+  }
+  if (payload.usage) {
+    frames.push({
+      id: payload.id, object: "chat.completion.chunk", created: payload.created ?? Math.floor(Date.now() / 1000),
+      model: payload.model, choices: [], usage: payload.usage,
+    })
+  }
+  const body = frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join("") + "data: [DONE]\n\n"
+  return new Response(encoder.encode(body), {
+    status: 200,
+    headers: { "content-type": "text/event-stream", "cache-control": "no-cache", "x-loomy-folded": "1" },
+  })
 }
 
 /** 非 2xx 且是文本/JSON 的错误体：过 redact 再交回；不再动成功响应和 SSE。 */
@@ -340,10 +457,22 @@ const SSE_FIRST_TIMEOUT_MS = Math.max(
   SSE_IDLE_TIMEOUT_MS,
   Number(process.env.LOOMY_SSE_FIRST_MS) || 240_000,
 )
+/** SSE 总时长上限（防空闲续期被真实数据无限喂活）；0 = 关闭。默认 600s。 */
+const SSE_TOTAL_MS = (() => {
+  const raw = process.env.LOOMY_SSE_TOTAL_MS
+  if (raw == null || String(raw).trim() === "") return 600_000
+  const n = Number(raw)
+  return Number.isFinite(n) ? Math.max(0, n) : 600_000
+})()
 
 /**
  * 给 SSE 响应套一个空闲看门狗，不改变数据内容（ReadableStream 透传）。
  * 首字节慢由 CHAT_TIMEOUT_MS 管；这里只管「已经开始吐字后突然不出字」。
+ *
+ * 续期判据用**行首状态机**（兼容 \n / \r\n / 裸 \r）：只有行首恰为 `data:`
+ * 且带非空负载才算真实数据帧；`: keepalive` / 空 data / 未知字段 / 行中片段
+ * 都不续期（修 carry 切片让 `^data:` 命中行中片段的误续期）。
+ * 另加总时长上限与背压（下游不消费时暂停读上游，不整条缓冲）。
  */
 function withIdleWatchdog(response) {
   const contentType = (response?.headers?.get?.("content-type") ?? "").toLowerCase()
@@ -355,52 +484,98 @@ function withIdleWatchdog(response) {
   headers.delete("content-length")
   headers.delete("content-encoding") // fetch 已解压，保留会让下游再解一次失败
   let timer = null
-  let carry = ""
   let closed = false
+  let sawFirstData = false
+  let paused = false
+  let resumeResolve = null
+  const startAt = Date.now()
+  const totalMs = SSE_TOTAL_MS > 0 ? SSE_TOTAL_MS : Infinity
+  // 行首状态机（跨 chunk 持久）：前 5 字符判 "data:"，之后才看负载
+  let lineHead = ""
+  let headSettled = false
+  let inDataLine = false
+  let dataHasPayload = false
 
   const stream = new ReadableStream({
     start(controller) {
-      let sawFirstData = false
-      const arm = () => {
-        if (timer) clearTimeout(timer)
-        const limitMs = sawFirstData ? SSE_IDLE_TIMEOUT_MS : SSE_FIRST_TIMEOUT_MS
-        timer = setTimeout(() => {
-          if (closed) return
-          closed = true
-          try { reader.cancel() } catch { /* 已结束 */ }
-          try { controller.error(new Error(`Loomy 流空闲超时（${limitMs / 1000}s 无新 data）`)) } catch { /* 已关闭 */ }
-        }, limitMs)
+      const resume = () => { if (resumeResolve) { const r = resumeResolve; resumeResolve = null; r() } }
+      const fire = (limitMs) => {
+        if (closed) return
+        closed = true
+        if (timer) { clearTimeout(timer); timer = null }
+        resume()
+        try { reader.cancel()?.catch?.(() => {}) } catch { /* 已结束 */ }
+        try { controller.error(new Error(`Loomy 流空闲超时（${Math.round(limitMs / 1000)}s 无新 data）`)) } catch { /* 已关闭 */ }
       }
+      const arm = () => {
+        if (closed) return
+        if (timer) clearTimeout(timer)
+        const remainingTotal = totalMs - (Date.now() - startAt)
+        // 背压暂停期间不读上游，无法判空闲：只用总上限兜底，不误杀
+        const limitMs = paused
+          ? remainingTotal
+          : Math.min(sawFirstData ? SSE_IDLE_TIMEOUT_MS : SSE_FIRST_TIMEOUT_MS, remainingTotal)
+        if (limitMs <= 0) { fire(0); return }
+        timer = setTimeout(() => fire(limitMs), limitMs)
+      }
+      const renew = () => { sawFirstData = true; arm() }
+      const scan = (text) => {
+        for (const ch of text) {
+          if (ch === "\n" || ch === "\r") {
+            lineHead = ""; headSettled = false; inDataLine = false; dataHasPayload = false
+            continue
+          }
+          if (!headSettled) {
+            lineHead += ch
+            if (lineHead.length === 5) { inDataLine = lineHead === "data:"; headSettled = true }
+            continue
+          }
+          if (inDataLine && !dataHasPayload && ch.trim() !== "") {
+            dataHasPayload = true; renew()
+          }
+        }
+      }
+      // 主动排空上游 + 背压：下游队列满就暂停读，pull() 恢复；缓冲最多一个 chunk
       const pump = async () => {
-        arm() // 首帧看门狗：SSE 头已到就计时，防止「只 keepalive、零 data」挂到 300s
+        arm()
         try {
           while (!closed) {
             const { done, value } = await reader.read()
             if (done) break
-            const text = carry + decoder.decode(value, { stream: true })
-            // 只认真实 data: 行续期；": keepalive" / 空行 / 注释都不算。
-            // 跨 chunk 边界的 "da"+"ta:" 用 carry 兜住，避免漏判。
-            if (/(^|\n)data:/.test(text)) {
-              carry = ""
-              sawFirstData = true
-              arm()
-            } else {
-              carry = text.slice(-32)
-            }
+            scan(decoder.decode(value, { stream: true }))
             controller.enqueue(value)
+            if (!closed && controller.desiredSize <= 0) {
+              paused = true; arm()
+              // Backpressure pause: resume on pull(); also watch reader.closed so a finite
+              // source that already closed (e.g. an unconsumed test stub) drains to done and
+              // clears the timer instead of parking on the total-cap timer forever.
+              await Promise.race([
+                new Promise((resolve) => { resumeResolve = resolve }),
+                reader.closed.then(() => {}, () => {}),
+              ])
+              paused = false
+              if (resumeResolve) { const r = resumeResolve; resumeResolve = null; r() }
+              if (closed) break
+              arm()
+            }
           }
           if (!closed) controller.close()
         } catch (error) {
           if (!closed) { try { controller.error(error) } catch { /* 已关闭 */ } }
         } finally {
-          if (timer) clearTimeout(timer)
+          if (timer) { clearTimeout(timer); timer = null }
         }
       }
       pump()
     },
+    pull() {
+      if (resumeResolve) { const r = resumeResolve; resumeResolve = null; r() }
+    },
     cancel(reason) {
-      if (timer) clearTimeout(timer)
-      return reader.cancel(reason)
+      closed = true
+      if (timer) { clearTimeout(timer); timer = null }
+      if (resumeResolve) { const r = resumeResolve; resumeResolve = null; r() }
+      try { return reader.cancel(reason)?.catch?.(() => {}) } catch { /* 已结束 */ }
     },
   })
   return new Response(stream, { status: response.status, statusText: response.statusText, headers })
@@ -607,6 +782,9 @@ function jsonResponse(status, payload, headers = {}) {
   // ⚠ `Headers` 的条目不是可枚举属性 —— 直接 `{...headers}` 会把它整份丢掉。
   const merged = headers instanceof Headers ? new Headers(headers) : new Headers(headers)
   merged.set("Content-Type", "application/json")
+  // 插件合成的错误（限流/没钱/忙/网络）都不是登录失效：显式 kept，
+  // 防宿主按错误文案启发式把健康账号标 lapsed（skill A5/A6）。
+  if (!merged.has("x-magpie-sign-in")) merged.set("x-magpie-sign-in", "kept")
   // 错误出口统一过脱敏（docs/security.md §1 的承诺，生产路径必须真接）
   const safe = payload?.error?.message
     ? { ...payload, error: { ...payload.error, message: redact(String(payload.error.message)) } }
@@ -724,19 +902,16 @@ async function busyGiveUp(text, response, tries) {
   const status = Number(response?.status)
   const headers = new Headers(response?.headers)
   headers.set("x-loomy-busy-retries", String(tries))
+  if (!headers.has("x-magpie-sign-in")) headers.set("x-magpie-sign-in", "kept")
   // 重建 Response 一律先摘掉这两个：fetch 解压后仍留着 gzip 头与压缩长度（实测见
   // `withImageRetryHeader`），沿用会让下游读不够字节或二次解压失败。
   headers.delete("content-length")
   headers.delete("content-encoding")
   if (status !== 429 && status !== 529) {
-    // 5xx 原样透传状态码，但错误体仍要过脱敏（可能回声 session/手机号）
-    let body = response.body
-    try {
-      const raw = await response.clone().text()
-      const safe = redact(raw)
-      if (safe !== raw) body = safe
-    } catch { /* 读不到就原样透传 */ }
-    return new Response(body, {
+    // 5xx 原样透传状态码，错误体过脱敏。直接用已读到的 text 重建 body ——
+    // 不能再抓 response.body：前面多次 clone() 已把原流 tee/锁住，
+    // 把旧 body 引用塞进新 Response 会抛「body disturbed or locked」。
+    return new Response(redact(text), {
       status: response.status,
       statusText: response.statusText,
       headers,

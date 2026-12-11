@@ -7,8 +7,8 @@
 // ⚠ 只存**邀请码**（半公开的兑换码 + 首尾各 4 位归属指纹），**绝不存 session**。
 // ⚠ 目录不可写时静默降级为空库：自动邀请是锦上添花，不能挡住登录。
 
-import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { createHash, randomBytes } from "node:crypto"
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
@@ -55,7 +55,7 @@ export function rememberInviteCodes(codes, { owner = "", path = storePath(), now
   const incoming = (Array.isArray(codes) ? codes : [])
     .map((row) => (typeof row === "string" ? { code: row } : row))
     .map((row) => ({
-      code: String(row?.code ?? "").trim(),
+      code: String(row?.code ?? "").trim().toUpperCase(),
       // ⚠ 必须连 status / usedCount / maxUses 一起存：
       //   `pickInviteCode()` 会把 status 不是 ""/"active"、或已用满的码过滤掉。
       //   只存 code 的话，候选会被它全部滤空 —— 自动邀请看起来「开着但永远不生效」。
@@ -66,25 +66,38 @@ export function rememberInviteCodes(codes, { owner = "", path = storePath(), now
     .filter((row) => row.code)
   if (!incoming.length) return loadInviteStore(path, now).length
 
-  const byCode = new Map()
-  for (const row of loadInviteStore(path, now)) byCode.set(row.code, row)
-  for (const row of incoming) {
-    const prev = byCode.get(row.code)
-    byCode.set(row.code, {
-      code: row.code,
-      owner: owner || prev?.owner || "",
-      status: row.status || prev?.status || "",
-      ...(row.usedCount === undefined ? (prev?.usedCount === undefined ? {} : { usedCount: prev.usedCount }) : { usedCount: row.usedCount }),
-      ...(row.maxUses === undefined ? (prev?.maxUses === undefined ? {} : { maxUses: prev.maxUses }) : { maxUses: row.maxUses }),
-      at: now,
-      reward: INVITE_REWARD_POINTS,
-    })
+  const merge = (base) => {
+    const byCode = new Map()
+    for (const row of base) byCode.set(row.code, row)
+    for (const row of incoming) {
+      const prev = byCode.get(row.code)
+      byCode.set(row.code, {
+        code: row.code,
+        owner: owner || prev?.owner || "",
+        status: row.status || prev?.status || "",
+        ...(row.usedCount === undefined ? (prev?.usedCount === undefined ? {} : { usedCount: prev.usedCount }) : { usedCount: row.usedCount }),
+        ...(row.maxUses === undefined ? (prev?.maxUses === undefined ? {} : { maxUses: prev.maxUses }) : { maxUses: row.maxUses }),
+        at: now,
+        reward: INVITE_REWARD_POINTS,
+      })
+    }
+    return [...byCode.values()].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).slice(0, MAX_ENTRIES)
   }
-  const entries = [...byCode.values()].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).slice(0, MAX_ENTRIES)
+  let entries = merge(loadInviteStore(path, now))
 
   try {
     mkdirSync(dirname(path), { recursive: true })
-    writeFileSync(path, JSON.stringify({ version: STORE_VERSION, entries }, null, 2), "utf8")
+    // 原子写 + 合并式写入：写前再读一次最新库重新合并，把跨进程丢更新窗口压到最小；
+    // tmp 名带随机后缀，避免同 pid（worker_threads 共享 pid）互踩 rename 致整库损坏。
+    entries = merge(loadInviteStore(path, now))
+    const tmp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`
+    writeFileSync(tmp, JSON.stringify({ version: STORE_VERSION, entries }, null, 2), "utf8")
+    try {
+      renameSync(tmp, path)
+    } catch (e) {
+      try { unlinkSync(tmp) } catch { /* 清不掉就算了 */ }
+      throw e
+    }
   } catch {
     // 目录不可写就只活在内存里（本次进程内仍能用）
   }

@@ -3,6 +3,48 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.9 — 2026-12-11
+
+第九轮全面自检（chat 看门狗/折叠、resilience 数值与重置窗口、pure 凭据归一与脱敏、api 流水与余额、invite 码库、index 状态缓存与团队开关）。多个健壮性 bug 修复，均有回归锁（新增 tests/audit9-fixes.test.mjs 20 例，全量 283 绿；scaffold 45/0/0、check-ua 0/0、scripts/check 0 fail）：
+
+- **SSE 看门狗续期修复（B1）**：第八轮重写后行首状态机在收到首字符后即置 atLineStart=false，lineHead 永远凑不满 5 字符 → 真实 data 行不再续期，健康长流在首字超时（240s）被误杀、首字后空闲检测慢 4 倍。改为 headSettled 锁定行首前 5 字符判 `data:`、负载非空才续期，\n/\r 复位。
+- **SSE 背压（B2）**：原来主动排空上游、无界 enqueue，下游停滞时缓冲无界增长。改为 desiredSize<=0 暂停读取、pull() 恢复；暂停期只用总上限兜底不误判空闲；fire/cancel 唤醒暂停帧避免挂起泄漏；看门狗计时器 unref，不阻止进程退出。
+- **折叠 tool_calls 索引（B4）**：JSON 完成体折成 SSE 时 index:null 原样透传，AI SDK 需要数字索引。改为按位置补 `index ?? i`。
+- **空 choices 流式一致（B7）**：stream:true 收到全空 choices 时原来折成假成功 SSE，现在与非流式一致回 502 upstream_error。
+- **error 空对象/数组不算错误（B6）**：200 成功体带 error:{} 或 error:[] 不再被误判为错误。
+- **错误码词表（R2）**：empty_content 不在 ERROR-CODES 固定词表 → 改 upstream_error（CI scaffold 校验通过）。
+- **重置窗口（B3）**：secondsUntilReset 在北京时间 00:00–00:05 之间原来回退到次日（多算近一天），现在落在当日 00:05 重置点。
+- **空串环境变量（B5）**：num 对空串/纯空白原来 Number("")=0 击穿守卫（LOOMY_BUSY_ATTEMPTS="" → 0 → clamp 1，重试被禁）。现在空串按缺失回退默认；SSE_TOTAL_MS 空串回退 600s。
+- **凭据归一顺序（pure B1/B2）**：normalizeSession 原来先剥 Bearer 再剥引号，`Bearer "x"`/`"Bearer x"` 残留引号或前缀。改为循环剥引号+Bearer 直到稳定；credentialOf 裸字符串分支同样归一。
+- **脱敏覆盖（pure/hardening B6）**：ensureSuccess 抛错文案、signInExpired/claim/complete/bind 的 message 经 redact；redact 手机号正则补 +86/86 前缀（原来只认裸 11 位）。
+- **流水完整判据（api B3）**：空页但 total>0 原来误判 complete；total 低报时整页（50 行）不再仅凭 total 提前 complete。改为空页仅在 total===0 时 complete，整页须靠日期规则或后续页确认。
+- **流水跨页去重（api B4）**：分页重叠 id 原来重复计积分。按 id 去重后再汇总。
+- **余额畸形（api B5）**：dailyBalance 为非法值原来 Number→NaN/0 编造今日池。现在非法→null（降级），缺失→0，合法 0 保留。
+- **邀请码大小写（invite B8）**：码库统一 trim+大写存储；自有码不再经大写 fallback 重新混入候选。tmp 名加 pid+随机后缀防并发碰撞（B7），写前重读合并防覆盖。
+- **额度不降级（state BUG-1）**：quotaToRemember 在凭据已有当周期权威上限时不再被 derived 推导值覆盖；remember/usage/checkin 写回前重读最新凭据。
+- **团队开关即时生效（state BUG-2 / 坑 #22）**：team_mode 同步原来只在目录缓存未命中时跑，拨开关后命中新鲜缓存最长 10 分钟不生效。新增本地零网络 optionToggled 判断，拨动即绕过缓存先 sync；无团队账号不误触发。
+- **目录失败背压（state BUG-4）**：故障期用旧真实目录时原来不更新 at/不标失败，每次 models() 仍真打上游。现在标失败短 TTL（30s），static 标记区分真实旧目录与静态兜底。
+- **onboarding 缓存（state BUG-3/M1）**：失败结果用 failed 标记走 30s 短 TTL（原来 value===null 判失败误伤合法空结果）；inflight 去重挂 globalThis；resetCaches 清新键。
+- **发布流水线**：release.yml 推 tag 自动建 Release（release job），npm job 仅 workflow_dispatch 触发；YAML 校验通过。
+
+## 0.3.8 — 2026-12-11
+
+第八轮全面自检（chat 重试/信封归一/SSE 看门狗、pure 数值守卫、usage 跨实例缓存、index 目录熔断、invite 原子写、constants 域硬编码）。多个健壮性 bug 修复，均有回归锁（新增 tests/audit8-fixes.test.mjs，全量 263 绿）：
+
+- **busy 5xx 不再重试**：`shouldRetry` 以前对 busy 类一律重试，500/502/504 也被重试 → 与宿主退避叠加成「插件 N 次 × 宿主 M 次」撞击放大、双倍计费。现在 busy 只重试 429/503，其余 5xx 原样透传。
+- **POST 已写出的连接错误不重试**：聊天写端点以前对 ECONNRESET/UND_ERR_SOCKET 也重试，但请求体可能已部分送达上游 → 重复扣费。现在写端点只对 pre-connection 失败（ENOTFOUND/ECONNREFUSED/UND_ERR_CONNECT）重试。
+- **200 业务信封正确归类**：上游用 HTTP 200 回错误信封时，以前整份当正文吞。现在鉴权码（020002/100002）→ 401 expired；积分不足 → 429 + Retry-After；模型忙 → 503；其它 → 502。修掉 busyGiveUp 抓已锁 response.body 抛「body disturbed or locked」、以及 200 忙信封被原样交回 200 的两处缺陷。
+- **空 choices / JSON 折叠**：200 但 choices 为空 → 502 empty_content（不当空回答）；请求 stream 却收到合法 JSON 完成体 → 折成 SSE（data: 行 + [DONE]），避免 AI SDK 报 did not stream。
+- **SSE 看门狗重写**：行首状态机兼容 \n / \r\n / 裸 \r，只有行首 `data:` 带非空负载才续期（修 carry 切片误续期）；加总时长上限（LOOMY_SSE_TOTAL_MS，默认 600s）；主动排空上游、源结束即清计时器，不留挂起定时器（修进程挂死）。
+- **数值守卫**：`num`/`readNum`/`positive` 对布尔/数组/对象一律按缺失处理，不编造 0/1（Number(true)=1、Number([])=0 会击穿守卫）。
+- **usage 跨实例共享 + 去重**：缓存/inflight/epoch 挂 globalThis（Symbol.for），修宿主双实例（网关 vs GUI）各持一份缓存的陷阱 #90；readUsage 并发去重，clearUsageCache 递增 epoch 防在途 compute 写回旧读数。
+- **目录熔断/去重**：models 缓存命中零网络；团队身份失败 60s 熔断；inflight 去重；失败目录 30s 短 TTL。onboarding 失败也 30s 短 TTL。
+- **签到去重**：checkin 只统计未完成（!alreadyCompleted）任务的积分，不把「今天已领」算成「刚领到」。
+- **邀请码库原子写**：先写 .tmp 再 rename，失败清理临时文件，避免半截 JSON 损坏码库。
+- **上游域硬编码**：INTEGRATION_BASE/ACCOUNT_BASE 移除环境变量覆盖，杜绝把 session 经配置注入送到第三方的外泄路径。
+- **凭据归一**：credentialOf 对非字符串 key/access 不崩；normalizeSession 剥首尾引号与 Bearer 前缀。
+- 文档对齐：security.md 首帧看门狗 120s→240s、writeFile 判据排除 invite-store；README 显示名注释去掉 (native)；CHANGELOG 0.3.0 控制字符修复。新增 scripts/check.mjs（隐私扫描 + manifest + 契约形状 + 编码卫生，退出 0）；package.json 加 engines.magpie 与 check 脚本。
+
 ## 0.3.7 — 2026-12-11
 
 第七轮全面自检（hardening / SSE 看门狗中段 / api 登录流 / index auth 方法）。1 个健壮性 bug 修复，有回归锁：
@@ -14,7 +56,7 @@
 第六/七轮全面自检 + 用户报告「会话切换到 Loomy 没接住上下文」的根因修复。3 个 bug，均有复现、前后对照与回归锁：
 
 - **修复切换/重试时 Loomy 请求炸 body 锁（用户报告的根因）**：`chatFetch` 以前用 `new Request(input, init)` 合并请求，把传入 Request 的 body 标记为已用；宿主对 group 路由换号重试复用同一个 Request 对象时，第二次直接抛 `Body object should not be disturbed or locked` → 502 handed_on（实测 usage.jsonl 两条，route group/45）。现在直接读 input 属性，body 优先 `init.body`、缺席才 `input.clone()` 读副本，原 Request 保持可重试。复现：同一 Request 第 2 次必炸；修复后连重试 3 次全 200、body 逐字节完整。另实测网关多轮回忆探针确认插件与上游均不丢历史（蓝风筝-7731/42 万准确答出）。
-- **修复 too-long 改写命中回声字段**���`rewriteTooLongRefusal` 以前在整份 body 上裸 `text.replace`，错误体若把请求内容回声进序列化在 `error.message` 之前的字段，替换会命中回声、真 message 原封不动 → magpie `tooLongRe` 仍不命中、整轮照旧失败。现在只改 `error.message` 字段后重序列化（纯文本锚定替换）。
+- **修复 too-long 改写命中回声字段**：`rewriteTooLongRefusal` 以前在整份 body 上裸 `text.replace`，错误体若把请求内容回声进序列化在 `error.message` 之前的字段，替换会命中回声、真 message 原封不动 → magpie `tooLongRe` 仍不命中、整轮照旧失败。现在只改 `error.message` 字段后重序列化（纯文本锚定替换）。
 - **修复上游失败分类被用户内容回声误判**：`classifyUpstream` 以前对整个错误体裸匹配，用户正文里的「余额不足」被回声进错误体时，健康号会被判 money → 429 冷却到明天；「繁忙」则白重试 3 次。现在只取上游自己的消息字段（error.message/desc/message/msg）分类，机器标记（no_provider_error/upstream_busy/英文 insufficient_*）与非 JSON（HTML）保留原文匹配，全部已记录真实形态零回归。
 
 ## 0.3.5 — 2026-12-11
@@ -22,7 +64,7 @@
 第五轮全面自检（新角度：日期数学边界 / 对抗输入 / 数值缺失语义）。1 个健壮性 bug 修复，有回归锁：
 
 - **修复「厂商没给」被当成 0 导致误判耗尽**：`readNum`/`num` 以前把 JSON `null` 与空串读成 `0`（`Number(null)===0`），击穿了 `fetchBalances` 的 `permanent===undefined` 守卫和 `total ?? permanent+daily` 兜底 —— 一旦上游对 `availableBalance`/`balance` 回 `null`（新号、团队号或字段变动时可能出现），仍有余额的号会被画成「积分已耗尽」沉底，或把 `consumed=null` 误报成满额。现在 `null`/`undefined`/空串一律按「缺失」处理，让守卫与兜底按设计生效；真实数字（含真 0）行为不变。实测真实端点当前回 Int64（14197/3767/17964）不受影响。
-- 日期数学（北京业务日 / 重置时刻永不返回过去 / 跨日 quota 作废）、模型解析（过滤 image/video、字符串上下文转数）、图片标记改写（http 图不动、dataURI 才改）、倍率/免费判定均经对抗探针复核，无缺陷���
+- 日期数学（北京业务日 / 重置时刻永不返回过去 / 跨日 quota 作废）、模型解析（过滤 image/video、字符串上下文转数）、图片标记改写（http 图不动、dataURI 才改）、倍率/免费判定均经对抗探针复核，无缺陷。
 
 ## 0.3.4 — 2026-12-11
 
@@ -113,7 +155,7 @@
 - 新增 src/body-slim.mjs：折叠**逐字节相同**的重复消息（相邻重复 / 重复 system /
   整段重复粘贴，即 magpie#3654「一份历史装两份」），删的是纯重复、不丢信息；
   <1KB 请求走快路径不解析。chatFetch 在剥离官方 soul prompt 之后串入。
-- 插件选项 ody_dedupe（默认开）：旧宿主不显示选项、行为不变；显式关 = alse。
+- 插件选项 `body_dedupe`（默认开）：旧宿主不显示选项、行为不变；显式关 = `false`。
 - 测试：	ests/body-slim.test.mjs 8 例；全套 214 例通过。
 ## 0.2.1 — 2026-12-06
 
