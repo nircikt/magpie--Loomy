@@ -163,10 +163,13 @@ export function quotaToRemember(value, credential, now = Date.now()) {
   if (!quota?.known || !(quota.value > 0)) return undefined
   if (!quota.cycleDate) return undefined
   if (!_pure.quotaCoversCycle(quota.cycleDate, now)) return undefined
-  // 凭据里已有覆盖本业务日的有效上限（可能是签到刚写入的权威值）→ 推导值不得覆盖它，
-  // 否则慢 compute 落定后会把权威 500 抹成推导 480，错值固化一整天（BUG-1）。
+  // 凭据里已有覆盖本业务日的有效上限（可能是签到刚写入的权威值）→ 不得覆盖它，
+  // 否则慢 compute 落定后会把权威 600 抹回旧值 500，错值固化一整天（BUG-1）。
+  // ⚠ 不再豁免 source==="checkin"：mergeQuotaReadings 把「凭据里读到的旧上限」也标成
+  //   checkin，豁免会让慢 compute 用旧快照抹掉签到刚写的新权威值。签到的权威值走
+  //   quotaPatch 直写，不经 quotaToRemember，所以这里无需为 checkin 源开口子。
   const credHasCurrent = credential.dailyQuota > 0 && _pure.quotaCoversCycle(credential.dailyCycleDate, now)
-  if (credHasCurrent && quota.source !== "checkin") return undefined
+  if (credHasCurrent) return undefined
   const same = credential.dailyQuota === quota.value && credential.dailyCycleDate === quota.cycleDate
   return same ? undefined : { dailyQuota: quota.value, dailyCycleDate: quota.cycleDate }
 }

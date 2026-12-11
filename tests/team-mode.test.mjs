@@ -1,7 +1,9 @@
-import { test } from "node:test"
+import { test, beforeEach } from "node:test"
 import assert from "node:assert/strict"
-import { createTeamModeController } from "../src/team-mode.mjs"
+import { createTeamModeController, resetTeamModeState } from "../src/team-mode.mjs"
 import { LoomyAuthPlugin } from "../index.mjs"
+// 观察记录挂 globalThis（与目录缓存同寿命），每个用例前必须清干净，否则用例间串状态。
+beforeEach(() => resetTeamModeState())
 const credential = (uid = "example-user") => ({ session: `session-${uid}`, uid })
 const json = (data) => new Response(JSON.stringify({ code: "000000", data }))
 

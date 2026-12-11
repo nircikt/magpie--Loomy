@@ -11,8 +11,10 @@ export const ALLOWED_HOSTS = Object.freeze(["loomyad.xunfei.cn", "account.xfinfr
 
 /** session 是 32 位十六进制串；签名密钥是 16/32 位字母数字。别的一律不猜。 */
 const SECRET_PATTERNS = [
-  /\b[0-9a-f]{32}\b/gi, // session / token
-  /\b(?:csk|sk)[-_][A-Za-z0-9_-]{6,}\b/g, // 形如 csk_ / sk- 的 key
+  // 32-hex 分界用「非字母数字」而不是 `\b`：`sess_<32hex>`、`tok:<32hex>` 这类
+  // 带前缀的形态里 `_`/`:` 会破坏 `\b`，整串凭据就漏了。
+  /(?<![0-9a-zA-Z])[0-9a-f]{32}(?![0-9a-zA-Z])/gi, // session / token
+  /(?:csk|sk)[-_][A-Za-z0-9_-]{6,}/gi, // 形如 csk_ / sk- 的 key（大小写都认）
   /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, // 任何落到文本里的 Bearer
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, // JWT
 ]
@@ -31,8 +33,9 @@ export function redact(text, extra = []) {
     const value = String(secret ?? "").trim()
     if (value.length >= 8) out = out.split(value).join("***")
   }
-  // 手机号：只留前 3 后 4；认 +86/86 前缀，用非数字边界（不靠 \b，数字串内部无 \b）
-  out = out.replace(/(?<!\d)(?:\+?86)?(1[3-9]\d)\d{4}(\d{4})(?!\d)/g, "$1****$2")
+  // 手机号：只留前 3 后 4；认 +86 / 86 / 0086 前缀与常见分隔（空格、连字符）。
+  // 用非数字边界（不靠 \b，数字串内部无 \b）；`(?!\d)` 保证不从更长的数字里截一段。
+  out = out.replace(/(?<!\d)(?:\+?86|0086)?(1[3-9]\d)[\s-]?\d{4}[\s-]?(\d{4})(?!\d)/g, "$1****$2")
   return out
 }
 

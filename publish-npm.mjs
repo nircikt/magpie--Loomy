@@ -4,7 +4,9 @@
 // 发布时不需要换 name；只有在 name 与 PUBLISH_AS 不一致的旧分支上才临时换，发完恢复。
 //
 // CI=true 时，npm 报「同版本已存在」（E409 / previously staged）按成功处理：
-// 本地 release 已发过同一版，tag 触发的 workflow 不该因此变红。
+// 本地已发过同一版时，workflow 不该因此变红。
+// ⚠ 触发口径以 release.yml 为准：npm 这一支只在 `workflow_dispatch` 跑；
+//   推 `v*` tag 只建 GitHub Release，不发 npm（本仓库默认走 git 安装源）。
 
 import fs from "node:fs"
 import { fileURLToPath } from "node:url"

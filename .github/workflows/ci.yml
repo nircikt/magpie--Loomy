@@ -26,6 +26,14 @@ jobs:
       - name: 供应商插件规定
         working-directory: plugin
         run: node ../scaffold/scripts/check.mjs .
+      # 本仓库自带的两道门（AGENTS.md「门 1」）：隐私/编码/契约形状 + 出站 UA。
+      # 以前 CI 只跑外部脚手架那份，本地这两道门在 CI 里根本没跑过。
+      - name: 本地自检（隐私 / 编码 / manifest / 契约形状）
+        working-directory: plugin
+        run: node scripts/check.mjs .
+      - name: 出站 UA 合规
+        working-directory: plugin
+        run: node scripts/check-ua.mjs .
       - name: 语义测试
         working-directory: plugin
         run: node --test tests/*.test.mjs
