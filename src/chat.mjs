@@ -193,7 +193,9 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
   // traceparent **必带**，缺了上游会挂住直到超时；ChatId/MsgId/TurnId/InvokeOrigin/
   // X-Loomy-Request-Purpose/loomy-version 同属一条请求的协议面。
   // 只给 `/chat/completions` 加 —— 生图/embedding 不是这套契约。
-  const isChatPath = /\/chat\/completions\/?$/.test(target)
+  // 先剥 query/hash 再判路径：`/chat/completions?beta=true` 也必须补追踪头，
+  // 否则那个「缺 traceparent 会挂死」的上游行为会落到带查询串的调用上。
+  const isChatPath = /\/chat\/completions\/?$/.test(target.split(/[?#]/)[0])
 
   /**
    * 每次尝试都重新造一份 headers。
@@ -378,7 +380,7 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
     const safeResponse = await redactErrorResponse(response)
     // 流式空闲看门狗：只包装流、不缓冲（首字节后无真实 data: 会挂死，
     // 300s 总超时太久）。包装后仍是实时透传。
-    return withIdleWatchdog(safeResponse)
+    return withIdleWatchdog(safeResponse, callerSignal)
   } finally {
     cleanupDeadline()
   }
@@ -474,7 +476,7 @@ const SSE_TOTAL_MS = (() => {
  * 都不续期（修 carry 切片让 `^data:` 命中行中片段的误续期）。
  * 另加总时长上限与背压（下游不消费时暂停读上游，不整条缓冲）。
  */
-function withIdleWatchdog(response) {
+function withIdleWatchdog(response, callerSignal = null) {
   const contentType = (response?.headers?.get?.("content-type") ?? "").toLowerCase()
   if (!contentType.includes("text/event-stream") || !response?.body) return response
 
@@ -495,6 +497,7 @@ function withIdleWatchdog(response) {
   let headSettled = false
   let inDataLine = false
   let dataHasPayload = false
+  let detachCaller = () => {}
 
   const stream = new ReadableStream({
     start(controller) {
@@ -516,9 +519,35 @@ function withIdleWatchdog(response) {
           ? remainingTotal
           : Math.min(sawFirstData ? SSE_IDLE_TIMEOUT_MS : SSE_FIRST_TIMEOUT_MS, remainingTotal)
         if (limitMs <= 0) { fire(0); return }
-        timer = setTimeout(() => fire(limitMs), limitMs)
+        // Total cap disabled (LOOMY_SSE_TOTAL_MS=0) -> remainingTotal=Infinity. While paused
+        // there is no idle clock to run; do NOT setTimeout(Infinity) (Node clamps it to 1ms
+        // and would kill a slow consumer). Resume comes from pull()/cancel()/reader.closed.
+        if (!Number.isFinite(limitMs)) { timer = null; return }
+        // setTimeout clamps anything above 2^31-1 to 1ms, so a large-but-finite total cap
+        // (e.g. LOOMY_SSE_TOTAL_MS=2999999999 meaning "almost unlimited") would kill the
+        // stream instantly. Clamp to the max the timer supports.
+        const delayMs = limitMs > 2_147_483_647 ? 2_147_483_647 : limitMs
+        timer = setTimeout(() => fire(delayMs), delayMs)
       }
       const renew = () => { sawFirstData = true; arm() }
+      // ⑥ 调用方取消要一路传到上游：SSE 已交回后，chatFetch 的 finally 早就清掉了
+      //   deadline/监听，若这里不再听 callerSignal，用户按停后上游仍在生成（继续计费）。
+      const abortStream = () => {
+        if (closed) return
+        closed = true
+        if (timer) { clearTimeout(timer); timer = null }
+        resume()
+        try { reader.cancel()?.catch?.(() => {}) } catch { /* 已结束 */ }
+        try {
+          controller.error(callerSignal?.reason ?? Object.assign(new Error("aborted"), { name: "AbortError" }))
+        } catch { /* 已关闭 */ }
+      }
+      const detach = () => callerSignal?.removeEventListener?.("abort", abortStream)
+      detachCaller = detach
+      if (callerSignal) {
+        if (callerSignal.aborted) { abortStream(); return }
+        callerSignal.addEventListener?.("abort", abortStream, { once: true })
+      }
       const scan = (text) => {
         for (const ch of text) {
           if (ch === "\n" || ch === "\r") {
@@ -564,6 +593,7 @@ function withIdleWatchdog(response) {
           if (!closed) { try { controller.error(error) } catch { /* 已关闭 */ } }
         } finally {
           if (timer) { clearTimeout(timer); timer = null }
+          detach()
         }
       }
       pump()
@@ -574,6 +604,7 @@ function withIdleWatchdog(response) {
     cancel(reason) {
       closed = true
       if (timer) { clearTimeout(timer); timer = null }
+      detachCaller()
       if (resumeResolve) { const r = resumeResolve; resumeResolve = null; r() }
       try { return reader.cancel(reason)?.catch?.(() => {}) } catch { /* 已结束 */ }
     },
@@ -803,8 +834,14 @@ function jsonResponse(status, payload, headers = {}) {
  */
 const INSPECT_STATUS = new Set([400, 429, 500, 502, 503, 504, 529])
 
-/** 读一份错误体（clone，原 Response 仍可交回调用方/后续分支）。只取前 8 KiB 做分类。 */
-const ERROR_PEEK_LIMIT = 8 * 1024
+/**
+ * 读一份错误体（clone，原 Response 仍可交回调用方/后续分支）。
+ *
+ * ⚠ 这份文本**同时**用于分类和重建交回的 body（`busyGiveUp` 的 5xx 分支），
+ *   所以不能按分类需要只截 8 KiB —— 那样会把 9 KB JSON 错误体截成非法 JSON 交给宿主。
+ *   上限放到 256 KiB：真实错误体远小于它，又给「无尽错误流」留了一道有界闸。
+ */
+const ERROR_PEEK_LIMIT = 256 * 1024
 async function peekErrorText(response) {
   try {
     const full = await response.clone().text()

@@ -67,7 +67,9 @@ export const BUSY_MAX_WAIT_MS = clamp(num(process.env.LOOMY_BUSY_MAX_WAIT_MS, 80
  */
 const BUSY_DELAYS = String(process.env.LOOMY_BUSY_DELAYS ?? "")
   .split(",")
-  .map((part) => Number(part.trim()))
+  .map((part) => part.trim())
+  .filter((part) => part !== "") // unset env -> [""] must NOT become [0] (kills backoff)
+  .map((part) => Number(part))
   .filter((n) => Number.isFinite(n) && n >= 0)
 
 /** 上游「忙」的文案 —— 逐条来自实测错误体，不猜英文之外的形态。 */
@@ -220,7 +222,10 @@ export function retryAfterMs(response, now = Date.now()) {
   if (/^\d+$/.test(raw)) return Number(raw) * 1000
   const at = Date.parse(raw)
   if (!Number.isFinite(at)) return undefined
-  return Math.max(0, at - now)
+  // A past / zero date (e.g. a malformed "-5" parsed as a past year) must fall back to the
+  // backoff table, not return 0 and trigger an immediate retry.
+  const ms = at - now
+  return ms > 0 ? ms : undefined
 }
 
 /** 到下一个「东八区 00:05」还有多少秒 —— 额度耗尽时用它当 `Retry-After`。 */

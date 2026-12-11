@@ -99,7 +99,13 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
   const CATALOG_FAIL_TTL_MS = 30_000 // 目录拉取失败后的短 TTL：兜底表缓存 30s，别高频真打上游
 
   // 团队身份同步失败后的熔断截止时间（一次失败换 60 秒安静，
-  // 免得目录每次刷新都卡在身份接口上 —— 本机实测宿主内会整段 20 秒超时）
+  // 免得目录每次刷新都卡在身份接口上 —— 本机实测宿主内会整段 20 秒超时）。
+  //
+  // ⚠ **故意全局、不按账号分**：这里的失败是**宿主级**的（本机实测 loomyad.xunfei.cn
+  //   间歇性 ENOTFOUND / 整段超时），对每个账号都一样。按账号键控会让 N 个号各自
+  //   把同一个坏端点再打一遍，正好把熔断要防的风暴放回来。代价是 A 号故障期间
+  //   B 号的开关生效最多延后 60 秒 —— 这是已锁的取舍（tests/dns-resilience.test.mjs
+  //   「另一个账号的目录刷新不再等身份接口」）。
   const teamSyncBox = (globalThis[Symbol.for("loomy.teamSync")] ??= { downUntil: 0 })
 
   // 新手任务缓存：session -> { at, value }。10 分钟，足够跟上任务进度，
@@ -435,7 +441,31 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
       async loader(getAuth, provider) {
         const auth = await getAuth()
         const credential = _pure.credentialOf(auth)
-        if (!credential) return {}
+        // ⚠ 没登录时**也要接管请求**：返回 `{}` = 不接管，宿主会拿占位 key 直连上游，
+        //   用户看到的是上游的鉴权错误体（甚至被当限流重试），而不是「请重新登录」。
+        //   这里给一个只回 401 的 fetch，带 X-Magpie-Sign-In: expired，宿主据此标记账号。
+        if (!credential) {
+          return {
+            baseURL: API_URL,
+            apiKey: "loomy-session",
+            async fetch() {
+              return new Response(
+                JSON.stringify({
+                  error: {
+                    message: "Loomy 尚未登录或登录已失效，请在插件里重新登录后重试",
+                    type: "authentication_error",
+                    code: "sign_in_required",
+                    status: 401,
+                  },
+                }),
+                {
+                  status: 401,
+                  headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "expired" },
+                },
+              )
+            },
+          }
+        }
 
         return {
           baseURL: API_URL,
@@ -540,7 +570,13 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
         try {
           const state = await fetchOnboarding(credential.session)
           const { claimed, failed } = await claimAllTasks(credential.session, state.tasks)
-          onboardingCache.set(credential.session, { at: Date.now(), value: null })
+          // 领取失败（部分或全部）≠「无可领」：只有全部成功才缓存 10 分钟的空结果，
+          // 否则用失败短 TTL 记一份**真实窗口**（还在的任务照样画出来），30 秒后才重试。
+          // 以前无条件写 value:null 会让卡片 10 分钟看不到最多 1 万分的新手任务。
+          const window = _pure.onboardingWindow(state.tasks, state.total)
+          onboardingCache.set(credential.session, failed.length > 0
+            ? { at: Date.now(), value: window, failed: true }
+            : { at: Date.now(), value: null })
           // alreadyCompleted 的项重复领取也回 200，但**没有新积分** ——
           // 计入 gained 会虚报（如 +10000）。只统计真正新领到的。
           const fresh = claimed.filter((x) => !x.alreadyCompleted)
@@ -602,7 +638,13 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
         // 团队开关被拨动（本地读数变化，零网络）→ 即便缓存新鲜也要先 sync 切换服务端身份，
         // 否则 immediate:true 的重拉命中新鲜缓存、身份最长 10 分钟不生效（BUG-2 / 坑 #22）。
         const toggled = teamMode?.optionToggled?.(credential) === true
-        if (hit && Date.now() - hit.at < hitTtl && !toggled) return hit.models
+        // While the identity circuit breaker is open, sync is skipped and optionOn cannot
+        // update, so `toggled` would stay true and bypass the fresh cache on EVERY models()
+        // call -> re-introduces the network storm the breaker exists to prevent. Defer the
+        // forced refetch until the breaker expires; the next models() then syncs + clears the
+        // catalog + refetches, so the switch takes effect by then at the latest.
+        const forceRefresh = toggled && Date.now() >= teamSyncBox.downUntil
+        if (hit && Date.now() - hit.at < hitTtl && !forceRefresh) return hit.models
 
         // 并发去重：同一 session 的多次 models() 共用一次拉取（卡片 + 路由组同时刷）。
         const pending = modelsInflight.get(credential.session)
@@ -666,6 +708,8 @@ export const _internal = {
     globalThis[Symbol.for("loomy.onboarding.inflight")]?.clear()
     const tb = globalThis[Symbol.for("loomy.teamSync")]
     if (tb) tb.downUntil = 0
+    globalThis[Symbol.for("loomy.teamMode.accounts")]?.clear()
+    globalThis[Symbol.for("loomy.teamMode.inflight")]?.clear()
     clearUsageCache()
   },
 }

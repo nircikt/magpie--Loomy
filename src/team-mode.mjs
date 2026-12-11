@@ -7,8 +7,19 @@ const joined = (data) => Array.isArray(data?.teams)
   ? data.teams.filter(t => t?.status === "active" && typeof t.teamId === "string" && t.teamId.trim())
   : []
 
+/** 测试隔离用：清掉挂 globalThis 的观察记录与在途请求（陷阱 #90 的副作用）。 */
+export function resetTeamModeState() {
+  globalThis[Symbol.for("loomy.teamMode.accounts")]?.clear()
+  globalThis[Symbol.for("loomy.teamMode.inflight")]?.clear()
+}
+
 export function createTeamModeController({ readOption }) {
-  const accounts = new Map(), inFlight = new Map()
+  // ⚠ 观察记录挂 globalThis（陷阱 #90）：目录缓存（index.mjs 的 catalog）是跨实例共享的，
+  //   如果这份记录随实例私有，第二个实例（网关/GUI 双模块实例，或 plugin off/on 重载后）
+  //   会命中共享的新鲜目录而永不 sync → `options()` 空 → 团队账号的「积分账户」开关消失
+  //   最长 CATALOG_TTL（坑 #22 的同族复发）。两边同寿命才一致。
+  const accounts = (globalThis[Symbol.for("loomy.teamMode.accounts")] ??= new Map())
+  const inFlight = (globalThis[Symbol.for("loomy.teamMode.inflight")] ??= new Map())
   function options() {
     const account = [...accounts.values()].find(a => a.teams.length)
     if (!account) return []
@@ -39,7 +50,13 @@ export function createTeamModeController({ readOption }) {
     // GET identity → POST current-team {} → GET identity）。
     // 首次只把「开关 = 服务端当前身份」记下来，和 `options()` 里 default 的定义保持一致；
     // 之后只有在宿主读数与上次记录不同（= 用户真的拨了开关）时才写服务端。
-    const optionOn = previous ? readOption() === true : !!current
+    //
+    // ⚠「上次观察到无团队」也算首次观察：那种时候开关根本没显示过（options() 返回 []），
+    //   宿主存的值无意义。按 readOption() 取基线会把「加入团队后的第一个『切个人』」
+    //   永久吃掉（基线错成 false，用户拨到 false 看起来没变化）。与 optionToggled
+    //   的「无团队不算拨动」同一判据。
+    const firstObservation = !previous || !previous.teams.length
+    const optionOn = firstObservation ? !!current : readOption() === true
     if (!previous || previous.optionOn === optionOn) {
       accounts.set(key, { teams, current, target, optionOn })
       return changed

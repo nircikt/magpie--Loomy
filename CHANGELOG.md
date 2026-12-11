@@ -3,6 +3,20 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.10 — 2026-12-11
+
+第十轮全面自检。修掉 9 个健壮性 bug，全量 285 绿（0 fail / 0 cancelled）、语义 15/15、check-ua 0/0、scripts/check 0 fail：
+
+- **用户按停后上游还在生成（⑥）**：SSE 交回调用方后，`chatFetch` 的 finally 已清掉取消监听，`withIdleWatchdog` 不再听 callerSignal ⇒ 用户取消只断下游，上游继续跑完继续计费。现在看门狗接住 callerSignal，abort 时立刻 `reader.cancel()` 并以 AbortError 结束下游，流结束/取消时摘监听。
+- **签到文案编数字**：`checkinOutcome` 用 `balance ?? 0` 拼出 `0/5000 积分`（读起来像「今天的分花光了」）、三个数都缺时拼 `+0 积分`（像「这次没加分」）。现在缺余额只报今日上限，全缺只报「已刷新（上游未给具体分值）」，不再编 0。
+- **未登录时不接管请求（BUG-6）**：`loader` 拿不到凭据返回 `{}` = 不接管，宿主用占位 key 直连上游，用户看到的是上游鉴权错误体而不是「请重新登录」。现在返回 401 + `X-Magpie-Sign-In: expired` + `sign_in_required`。
+- **CI 少跑两道本地门（BUG-7）**：CI 只跑外部脚手架的 check，本仓库自带的 `scripts/check.mjs`（隐私/编码/manifest/契约形状）与 `scripts/check-ua.mjs`（出站 UA）在 CI 里从没跑过。现已补进 ci.yml。
+- **装出来的包跑不了自检（BUG-8）**：`files` 白名单漏了 `scripts/` 与 `tests/`，却把发布工具 `publish-npm.mjs` 打了进去。现已换成 `scripts` + `tests`，移除 `publish-npm.mjs`。
+- **发布口径注释漂移（BUG-9）**：`publish-npm.mjs` 注释说「tag 触发的 workflow」，实际 release.yml 的 npm 支只在 `workflow_dispatch` 跑。注释已对齐。
+- **团队开关观察记录随实例私有**：目录缓存挂 globalThis 跨实例共享，观察记录却是实例私有 ⇒ 第二个实例命中新鲜目录后永不 sync，`options()` 空、团队账号的「积分账户」开关消失。现已与目录缓存同寿命挂 globalThis（陷阱 #90 同族），并给测试加 `beforeEach` 清理。
+- **首次观察判据**：`previous` 存在但 `teams` 为空（上次没查到成员资格）时，仍按「已观察」读宿主开关，会把未声明的 false 当用户意图。现在 `teams` 为空也算首次观察，只记录不下发。
+- **身份熔断保持全局**：曾尝试按账号键控，实测会让 N 个号在宿主级 DNS 故障时各打一遍同一个坏端点，正好把熔断要防的风暴放回来；已回滚为全局，并在代码里写明这条取舍。
+
 ## 0.3.9 — 2026-12-11
 
 第九轮全面自检（chat 看门狗/折叠、resilience 数值与重置窗口、pure 凭据归一与脱敏、api 流水与余额、invite 码库、index 状态缓存与团队开关）。多个健壮性 bug 修复，均有回归锁（新增 tests/audit9-fixes.test.mjs 20 例，全量 283 绿；scaffold 45/0/0、check-ua 0/0、scripts/check 0 fail）：

@@ -26,6 +26,23 @@ function hits(text) {
   return n
 }
 
+/**
+ * 特征串的 `\uXXXX` 转义形态。
+ *
+ * 有些客户端/代理把非 ASCII 全部转义后再发（合法 JSON，`\u4f60\u662f...`），
+ * 那时原文里根本没有中文字符 —— 只查原文的快路径会判否，剥离静默失效。
+ * 小写与大写十六进制都备一份（不同序列化器的写法不一致）。
+ */
+const escaped = (text, upper) =>
+  [...text].map((ch) => {
+    const cp = ch.codePointAt(0)
+    if (cp < 0x80) return ch
+    const hex = cp.toString(16).padStart(4, "0")
+    return `\\u${upper ? hex.toUpperCase() : hex}`
+  }).join("")
+
+const VARIANTS = MARKERS.flatMap((marker) => [marker, escaped(marker, false), escaped(marker, true)])
+
 function contentText(content) {
   if (typeof content === "string") return content
   if (Array.isArray(content)) {
@@ -44,8 +61,8 @@ function contentText(content) {
  */
 export function stripOfficialSoulPrompt(bodyText) {
   if (typeof bodyText !== "string" || !bodyText) return null
-  // 快路径：一次子串查找就能判否
-  if (!MARKERS.some((marker) => bodyText.includes(marker))) return null
+  // 快路径：一次子串查找就能判否（原文与 \u 转义形态都查）
+  if (!VARIANTS.some((marker) => bodyText.includes(marker))) return null
 
   let payload
   try {
@@ -66,4 +83,4 @@ export function stripOfficialSoulPrompt(bodyText) {
   return { body: JSON.stringify({ ...payload, messages: kept }), removed }
 }
 
-export const _internal = { MARKERS, MIN_HITS }
+export const _internal = { MARKERS, MIN_HITS, VARIANTS }

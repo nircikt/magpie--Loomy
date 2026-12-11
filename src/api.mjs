@@ -93,13 +93,16 @@ export async function tokenRequest(method, pathAndQuery, session, body, what, fe
   }
 
   const json = await readJson(res)
+  // 脱敏额外按值抹掉当前 session：上游若把凭据回声进 message，形态不一定是 32-hex
+  // （40 位 hex、粘错/换版），只靠形态正则兜不住（纵深防御）。
+  const clean = assertSession(session)
   if (!res.ok) {
     const message = json === null ? "" : businessMessage(json)
-    if (json !== null && isAuthErrorCode(businessCode(json))) throw signInExpired(message || `${what}：登录已失效`)
-    throw httpError(res.status, `${what}返回 HTTP ${res.status}${message ? `：${message}` : ""}`)
+    if (json !== null && isAuthErrorCode(businessCode(json))) throw signInExpired(message || `${what}：登录已失效`, [clean])
+    throw httpError(res.status, `${what}返回 HTTP ${res.status}${message ? `：${message}` : ""}`, undefined, [clean])
   }
-  if (json === null) throw httpError(502, `${what}失败：响应不是 JSON`)
-  ensureSuccess(json, what)
+  if (json === null) throw httpError(502, `${what}失败：响应不是 JSON`, undefined, [clean])
+  ensureSuccess(json, what, [clean])
   return unwrap(json)
 }
 
@@ -119,12 +122,12 @@ function assertSession(session) {
   return s
 }
 
-function signInExpired(message) {
-  return Object.assign(new Error(redact(message)), { signIn: "expired", status: 401 })
+function signInExpired(message, extra = []) {
+  return Object.assign(new Error(redact(message, extra)), { signIn: "expired", status: 401 })
 }
 
-function httpError(status, message, code) {
-  const error = Object.assign(new Error(redact(message)), { status })
+function httpError(status, message, code, extra = []) {
+  const error = Object.assign(new Error(redact(message, extra)), { status })
   if (code) error.code = code
   return error
 }
@@ -212,7 +215,10 @@ export async function fetchBalances(session, fetcher = fetch) {
   // 真不下发（undefined，纯永久号）才默认 0。
   if (daily === undefined && data.dailyBalance !== undefined) return null
   const dailyVal = daily ?? 0
-  const total = readNum(data.availableBalance) ?? permanent + dailyVal
+  // availableBalance 为负是畸形（上游快照抖动），照收会把健康号算成「已耗尽」沉底；
+  // 与 dailyBalance 同口径：读不出/不可信就用两池之和。
+  const available = readNum(data.availableBalance)
+  const total = available !== undefined && available >= 0 ? available : permanent + dailyVal
   return { permanent, daily: dailyVal, total }
 }
 
@@ -271,6 +277,10 @@ export async function fetchDailyLedger(session, cycleDate, fetcher = fetch) {
     // 合法的空白流水是 {list:[], total:0}（list 仍是数组）—— 那种才允许 complete。
     if (!data || !Array.isArray(data.list)) return { partial: true, consumed: 0, latestCycle: undefined }
     const list = data.list
+    // total 必须是上游**显式**给的数字：缺失/畸形时不得用 rows.length 兜底，否则
+    // 「空页 + 无 total」会被下面的 total===0 收尾判据当成合法空账（consumed=0），
+    // 把已耗尽的号报成满额优先派活（与本插件存在的理由相反）。
+    const reportedTotal = readNum(data?.total)
     // 跨页按 id 去重：翻页期间上游插入新流水会让页边界移位、跨页重复计费
     for (const r of list) {
       const k = idOf(r)
@@ -278,10 +288,11 @@ export async function fetchDailyLedger(session, cycleDate, fetcher = fetch) {
       if (k) seen.add(k)
       rows.push(r)
     }
-    total = readNum(data?.total) ?? rows.length
+    total = reportedTotal ?? rows.length
     if (list.length === 0) {
-      // 空页只有「总流水确为 0」才是合法空白；total>0 却给空页＝上游截断/撒谎 → partial
-      if (total === 0 && rows.length === 0) { complete = true; break }
+      // 空页只有「上游显式说总流水为 0」才是合法空白；缺 total / total>0 却给空页
+      // ＝上游截断/撒谎 → partial（宁缺毋谎，不能推出「今天没花分」）。
+      if (reportedTotal === 0 && rows.length === 0) { complete = true; break }
       return { partial: true, consumed: 0, latestCycle: undefined }
     }
     // total 可能少报（实测旧快照 bug）：满页时不信 total，靠日期判据或下一页收尾

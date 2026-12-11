@@ -688,7 +688,12 @@ function signedHeaders(method, path, bodyString, secrets) {
 // ════════════════════════════════════════════════════════════════════
 
 function businessCode(payload) {
-  return typeof payload?.code === "string" ? payload.code.trim() : ""
+  const code = payload?.code
+  if (typeof code === "string") return code.trim()
+  // 数字码也要认：上游若回 `{"code":100002}`，只认字符串会让失效信封既不进鉴权 401、
+  // 也不进 hasError，被当 200 正常回答喂给 agent（A1 头号灾难）。
+  if (typeof code === "number" && Number.isFinite(code)) return String(code)
+  return ""
 }
 
 function upstreamMessage(payload) {
@@ -701,11 +706,11 @@ function isAuthErrorCode(code) {
 }
 
 /** 业务码非 000000 时抛；登录态失效归 401 并带 `signIn:"expired"`（magpie 据此标记账号）。 */
-function ensureSuccess(payload, what) {
+function ensureSuccess(payload, what, extra = []) {
   const code = businessCode(payload)
   if (code === "000000") return
   const message = upstreamMessage(payload)
-  const detail = redact(message ? `${what}：${message}` : `${what}失败（上游 code=${code || "无"}）`)
+  const detail = redact(message ? `${what}：${message}` : `${what}失败（上游 code=${code || "无"}）`, extra)
   if (isAuthErrorCode(code)) throw Object.assign(new Error(detail), { signIn: "expired", status: 401 })
   throw Object.assign(new Error(detail), { status: 502 })
 }
@@ -742,11 +747,14 @@ function checkinOutcome(raw) {
   if (raw?.alreadyProcessed === true) {
     const quota = num(raw?.dailyQuota, undefined)
     const balance = num(raw?.dailyBalance, undefined)
+    // 余额缺失时不得写 `0/5000` —— 那等于告诉用户「今天的分已经花光了」。
     return {
       outcome: "done",
       message: quota === undefined
         ? "今日额度已刷新"
-        : `今日额度已刷新（${balance ?? 0}/${quota} 积分）`,
+        : balance === undefined
+          ? `今日额度已刷新（今日上限 ${quota} 积分）`
+          : `今日额度已刷新（${balance}/${quota} 积分）`,
     }
   }
   // 首次处理：本次新发放的额度 = quota - consumed（两个都缺时不编造）
@@ -756,12 +764,15 @@ function checkinOutcome(raw) {
   const credit =
     quota !== undefined && consumed !== undefined
       ? Math.max(0, quota - consumed)
-      : (balance ?? quota ?? 0)
-  return {
-    outcome: "claimed",
-    credit,
-    message: `每日赠送额度已刷新（+${credit} 积分）`,
-  }
+      : (balance ?? quota)
+  // 三个数都拿不到 → 只报「已刷新」，不编 `+0 积分`（那读起来像「这次没加分」）。
+  return credit === undefined
+    ? { outcome: "claimed", message: "每日赠送额度已刷新（上游未给具体分值）" }
+    : {
+        outcome: "claimed",
+        credit,
+        message: `每日赠送额度已刷新（+${credit} 积分）`,
+      }
 }
 
 // ════════════════════════════════════════════════════════════════════
