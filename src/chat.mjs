@@ -517,7 +517,6 @@ function withIdleWatchdog(response) {
           : Math.min(sawFirstData ? SSE_IDLE_TIMEOUT_MS : SSE_FIRST_TIMEOUT_MS, remainingTotal)
         if (limitMs <= 0) { fire(0); return }
         timer = setTimeout(() => fire(limitMs), limitMs)
-        timer.unref?.() // 看门狗不该阻止进程退出（宿主请求期间进程常在，仍会正常 fire）
       }
       const renew = () => { sawFirstData = true; arm() }
       const scan = (text) => {
@@ -547,8 +546,15 @@ function withIdleWatchdog(response) {
             controller.enqueue(value)
             if (!closed && controller.desiredSize <= 0) {
               paused = true; arm()
-              await new Promise((resolve) => { resumeResolve = resolve })
-              paused = false; resumeResolve = null
+              // Backpressure pause: resume on pull(); also watch reader.closed so a finite
+              // source that already closed (e.g. an unconsumed test stub) drains to done and
+              // clears the timer instead of parking on the total-cap timer forever.
+              await Promise.race([
+                new Promise((resolve) => { resumeResolve = resolve }),
+                reader.closed.then(() => {}, () => {}),
+              ])
+              paused = false
+              if (resumeResolve) { const r = resumeResolve; resumeResolve = null; r() }
               if (closed) break
               arm()
             }
