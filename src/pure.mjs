@@ -42,6 +42,7 @@
 //   这正是市场插件把蹬空的号顶到路由队首、白撞几百次的根因。
 
 import { BEIJING_UTC_OFFSET_MS, PROVIDER } from "./constants.mjs"
+import { redact } from "./hardening.mjs"
 
 /** 邀请双方各得的积分（客户端常量 `nb = 5e3`）。 */
 const INVITE_REWARD_POINTS = 5000
@@ -49,6 +50,7 @@ const INVITE_REWARD_POINTS = 5000
 export const _pure = {
   windowsOf,
   balanceLine,
+  num,
 
   beijingCycleDate,
   beijingResetAt,
@@ -59,6 +61,7 @@ export const _pure = {
   mergeQuotaReadings,
 
   credentialOf,
+  normalizeSession,
   maskPhone,
   normalizePhone,
   normalizeCode,
@@ -97,13 +100,17 @@ const round = (n) => Math.round(n * 100) / 100
 
 /** 任意值读成有限数；非法回 fallback（**不编造 0** 的场景都显式传 undefined）。 */
 function num(value, fallback) {
-  // null / 空串与 undefined 一样是「没给」，不是 0（Number(null)===0 会让
-  // windowsOf 把 total=null 误判成耗尽、consumed=null 误判成满额）。回 fallback。
-  if (value === null || value === undefined) return fallback
-  const s = typeof value === "string" ? value.trim() : value
-  if (s === "") return fallback
-  const n = Number(s)
-  return Number.isFinite(n) ? n : fallback
+  // 只认有限 number 与非空白数字串。布尔/数组/对象/null/undefined 一律「没给」：
+  // Number(false)=0 / Number([])=0 / Number(true)=1 会击穿守卫，把畸形上游值
+  // 编造成余额/上限（audit-5 修了 null/""，这里是同族漏网的布尔/数组）。
+  if (typeof value === "number") return Number.isFinite(value) ? value : fallback
+  if (typeof value === "string") {
+    const s = value.trim()
+    if (s === "") return fallback
+    const n = Number(s)
+    return Number.isFinite(n) ? n : fallback
+  }
+  return fallback
 }
 
 // ════════════════════════════════════════════════════════════════════
@@ -307,7 +314,7 @@ function mergeQuotaReadings(remembered, derived, now) {
  */
 function credentialOf(auth) {
   if (typeof auth === "string") {
-    const session = auth.trim()
+    const session = normalizeSession(auth)
     return session ? { session, accountId: "", uid: "", phone: "" } : null
   }
   if (!auth || typeof auth !== "object") return null
@@ -320,14 +327,33 @@ function credentialOf(auth) {
   if (typeof auth.access === "string" && auth.access.trim()) return fromRecord(auth)
 
   const candidates = [auth[PROVIDER], ...Object.values(auth)].filter(
-    (v) => v && typeof v === "object" && (typeof v.key === "string" || typeof v.access === "string") && (v.key ?? v.access).trim(),
+    (v) => v && typeof v === "object" && !Array.isArray(v) && sessionOf(v) !== "",
   )
-  return candidates.length ? fromRecord({ ...candidates[0], access: candidates[0].key ?? candidates[0].access }) : null
+  return candidates.length ? fromRecord({ ...candidates[0], access: sessionOf(candidates[0]) }) : null
+}
+
+/** 从一条记录里取 session 字符串：key 优先，access 兜底；非字符串一律空（防 .trim 崩）。 */
+function sessionOf(rec) {
+  if (typeof rec?.key === "string" && rec.key.trim()) return rec.key
+  if (typeof rec?.access === "string" && rec.access.trim()) return rec.access
+  return ""
+}
+
+/** 归一化粘贴的 session：剥首尾引号与 `Bearer ` 前缀（用户常连同前缀一起粘）。 */
+function normalizeSession(raw) {
+  let s = String(raw ?? "").trim()
+  let prev
+  do {
+    prev = s
+    s = s.replace(/^["']+|["']+$/g, "").trim()
+    s = s.replace(/^Bearer\s+/i, "").trim()
+  } while (s !== prev)
+  return s
 }
 
 function fromRecord(rec) {
   return {
-    session: String(rec.access).trim(),
+    session: normalizeSession(rec.access),
     accountId: typeof rec.accountId === "string" ? rec.accountId : "",
     uid: typeof rec.uid === "string" ? rec.uid : "",
     phone: typeof rec.phone === "string" ? rec.phone : "",
@@ -453,7 +479,9 @@ function hasModality(list, want) {
 }
 
 function positive(v) {
-  const n = Number(v)
+  // 只认 number / 数字串：Number(true)=1、Number([])=0 会编造窗口长度。
+  if (typeof v !== "number" && typeof v !== "string") return undefined
+  const n = Number(typeof v === "string" ? v.trim() : v)
   return Number.isFinite(n) && n > 0 ? n : undefined
 }
 
@@ -486,6 +514,16 @@ function modelShape(m, base = {}) {
       output: { text: true, image: false, audio: false, video: false, pdf: false },
       interleaved: false,
     },
+    // 契约 §P4.2 双写：provider.models 读顶层 toolcall，config 静态读顶层 tool_call；
+    // 只写 capabilities.toolcall 在部分宿主路径会静默关工具。modalities/attachment
+    // 是 config 静态形态的能力声明，与 capabilities 并存（宿主按位置各取所需）。
+    toolcall: m.toolCall !== false,
+    tool_call: m.toolCall !== false,
+    attachment: !!m.images,
+    modalities: {
+      input: ["text", ...(m.images ? ["image"] : []), ...(m.video ? ["video"] : [])],
+      output: ["text"],
+    },
     variants: m.reasoning
       ? Object.fromEntries((efforts.length ? efforts : ["low", "medium", "high"]).map((e) => [e, {}]))
       : {},
@@ -498,6 +536,8 @@ function modelShape(m, base = {}) {
   //   在 false 上不会回退；若强行改成「true 就继承」，一个已涨价模型的旧 free=true
   //   会导致 magpie 的 Free-first 路由白烧积分（见 tests/checkin.test.mjs 的 Spark-X2.6 用例）。
   shape.free = m.free === true
+  // 免费模型显式零成本（契约生产模板）：cost.input/output 必须是 number（陷阱 #128）。
+  if (shape.free) shape.cost = { input: 0, output: 0 }
   return shape
 }
 
@@ -665,7 +705,7 @@ function ensureSuccess(payload, what) {
   const code = businessCode(payload)
   if (code === "000000") return
   const message = upstreamMessage(payload)
-  const detail = message ? `${what}：${message}` : `${what}失败（上游 code=${code || "无"}）`
+  const detail = redact(message ? `${what}：${message}` : `${what}失败（上游 code=${code || "无"}）`)
   if (isAuthErrorCode(code)) throw Object.assign(new Error(detail), { signIn: "expired", status: 401 })
   throw Object.assign(new Error(detail), { status: 502 })
 }

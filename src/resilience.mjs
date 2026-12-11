@@ -41,8 +41,12 @@
 // 这三个都有上限：一次用户请求不能因为「上游忙」被插件拖成几分钟。
 
 const num = (value, fallback) => {
-  const n = Number(value)
-  return Number.isFinite(n) ? n : fallback
+  if (typeof value === "number") return Number.isFinite(value) ? value : fallback
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value)
+    return Number.isFinite(n) ? n : fallback
+  }
+  return fallback
 }
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n))
@@ -144,6 +148,23 @@ export function isConnectionLayerFailure(error) {
 }
 
 /**
+ * 连接层失败里，**确定发生在请求发出之前**的那几个码。
+ *
+ * 写端点（POST chat）只允许对这几个码重试：DNS 解析失败 / 拒绝连接 / 连接建立失败
+ * 都发生在字节出门之前，重发不会造成「上游已处理过一次」的双倍计费。
+ * 而 ECONNRESET / EPIPE / ETIMEDOUT / ECONNABORTED / UND_ERR_SOCKET 可能在请求
+ * 已被上游收到并处理后才发生 —— 写端点对这些码**不重试**（skill §P3.5 / A8）。
+ * 只读 GET 仍可用更宽的 isConnectionLayerFailure（无计费副作用）。
+ */
+export function isPreConnectionFailure(error) {
+  if (error?.name === "TimeoutError" || error?.name === "AbortError" || error?.code === "ABORT_ERR") {
+    return false
+  }
+  const code = String(error?.cause?.code ?? error?.code ?? "")
+  return code === "ENOTFOUND" || code === "ECONNREFUSED" || code === "UND_ERR_CONNECT"
+}
+
+/**
  * 把「状态码 + 文案」归成一个词：`money` / `busy` / `rate` / `none`。
  *
  * 优先级：钱 > 忙 > 裸 429。钱和忙的文案不会互相包含，但顺序也固定下来，
@@ -169,7 +190,15 @@ export function classifyUpstream(status, text) {
  *   请求变成 14 次真实撞击）。钱不够时重试也毫无意义。
  */
 export function shouldRetry(status, kind) {
-  return kind === "busy"
+  // ⚠ 只有「忙」且**请求确定未被上游处理**的状态才值得插件自己重发：
+  //   · 429（账号/实例冷却，请求被拒未处理）
+  //   · 503（no_provider_error / 服务暂时不可用，零实例=未处理）
+  //   500/502/504/524/529 即便带「忙」文案也**不重试**：网关超时/内部错误时
+  //   后端可能已经生成并计费，重发 = 第二次生成（双倍计费，skill A8）。
+  //   这些一律原样交宿主，由它退避/换号。
+  if (kind !== "busy") return false
+  const s = Number(status)
+  return s === 429 || s === 503
 }
 
 /** 第 `attempt` 次（从 0 起）退避多久：默认 700 / 1600 / 3200，加 0~250ms 抖动。 */
@@ -197,6 +226,9 @@ export function retryAfterMs(response, now = Date.now()) {
 /** 到下一个「东八区 00:05」还有多少秒 —— 额度耗尽时用它当 `Retry-After`。 */
 export function secondsUntilReset(now = Date.now(), offsetMs = 8 * 3600_000) {
   const local = new Date(now + offsetMs)
-  const nextMidnight = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() + 1) - offsetMs
-  return Math.max(60, Math.round((nextMidnight + 5 * 60_000 - now) / 1000))
+  const todayMidnight = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - offsetMs
+  const todayReset = todayMidnight + 5 * 60_000
+  // 北京 00:00–00:05 窗口：今天的重置尚未发生，下一个重置就是今天 00:05，不是明天。
+  const target = now < todayReset ? todayReset : todayMidnight + 86_400_000 + 5 * 60_000
+  return Math.max(60, Math.round((target - now) / 1000))
 }

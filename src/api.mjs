@@ -120,7 +120,7 @@ function assertSession(session) {
 }
 
 function signInExpired(message) {
-  return Object.assign(new Error(message), { signIn: "expired", status: 401 })
+  return Object.assign(new Error(redact(message)), { signIn: "expired", status: 401 })
 }
 
 function httpError(status, message, code) {
@@ -207,9 +207,13 @@ export async function fetchBalances(session, fetcher = fetch) {
   const permanent = readNum(data.balance)
   // balance 是核心字段：读不到说明形状变了，**不编造成 0**
   if (permanent === undefined) return null
-  const daily = readNum(data.dailyBalance) ?? 0
-  const total = readNum(data.availableBalance) ?? permanent + daily
-  return { permanent, daily, total }
+  const daily = readNum(data.dailyBalance)
+  // dailyBalance 给了但读不出（畸形）→ 比照 permanent 返 null，不编造成 0；
+  // 真不下发（undefined，纯永久号）才默认 0。
+  if (daily === undefined && data.dailyBalance !== undefined) return null
+  const dailyVal = daily ?? 0
+  const total = readNum(data.availableBalance) ?? permanent + dailyVal
+  return { permanent, daily: dailyVal, total }
 }
 
 /** 当前团队由服务端的账号上下文决定，不能从个人钱包或 isInternal 猜。 */
@@ -250,6 +254,8 @@ export async function fetchDailyLedger(session, cycleDate, fetcher = fetch) {
   let rows = []
   let total = 0
   let complete = false
+  const seen = new Set()
+  const idOf = (r) => (r?.id != null ? String(r.id) : "")
   for (let page = 1; page <= LEDGER_MAX_PAGES; page++) {
     const data = await tokenRequest(
       "GET",
@@ -260,10 +266,26 @@ export async function fetchDailyLedger(session, cycleDate, fetcher = fetch) {
       fetcher,
       true,
     )
-    const list = Array.isArray(data?.list) ? data.list : []
-    rows = rows.concat(list)
+    // 畸形页（data 为空 / list 不是数组）不能当「空流水＝消耗 0」收尾：
+    // 那会把上游故障/字段漂移误报成「今天没花分」，上限于是被当成当前余额固化。
+    // 合法的空白流水是 {list:[], total:0}（list 仍是数组）—— 那种才允许 complete。
+    if (!data || !Array.isArray(data.list)) return { partial: true, consumed: 0, latestCycle: undefined }
+    const list = data.list
+    // 跨页按 id 去重：翻页期间上游插入新流水会让页边界移位、跨页重复计费
+    for (const r of list) {
+      const k = idOf(r)
+      if (k && seen.has(k)) continue
+      if (k) seen.add(k)
+      rows.push(r)
+    }
     total = readNum(data?.total) ?? rows.length
-    if (rows.length >= total || list.length === 0) {
+    if (list.length === 0) {
+      // 空页只有「总流水确为 0」才是合法空白；total>0 却给空页＝上游截断/撒谎 → partial
+      if (total === 0 && rows.length === 0) { complete = true; break }
+      return { partial: true, consumed: 0, latestCycle: undefined }
+    }
+    // total 可能少报（实测旧快照 bug）：满页时不信 total，靠日期判据或下一页收尾
+    if (rows.length >= total && list.length < LEDGER_PAGE_SIZE) {
       complete = true
       break
     }
@@ -331,7 +353,7 @@ export async function claimDailyQuota(session, options = {}) {
       dailyCycleDate: typeof data?.dailyCycleDate === "string" ? data.dailyCycleDate.trim() : undefined,
     }
   } catch (error) {
-    return { ok: false, message: String(error?.message ?? error).slice(0, 300) }
+    return { ok: false, message: redact(String(error?.message ?? error)).slice(0, 300) }
   }
 }
 
@@ -359,12 +381,17 @@ export async function fetchModels(session, fetcher = fetch) {
 function readNum(value) {
   // ⚠ null / undefined / 空串是「厂商没给」，不是 0：Number(null)===0 会击穿
   //   fetchBalances 的 `permanent===undefined` 守卫与 `total ?? permanent+daily` 兜底，
-  //   ���仍有余额的号误判成「积分已耗尽」。显式当缺失（undefined），让守卫/兜底按设计生效。
-  if (value === null || value === undefined) return undefined
-  const s = typeof value === "string" ? value.trim() : value
-  if (s === "") return undefined
-  const n = Number(s)
-  return Number.isFinite(n) ? n : undefined
+  //   把仍有余额的号误判成「积分已耗尽」。显式当缺失（undefined），让守卫/兜底按设计生效。
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined
+  if (typeof value === "string") {
+    const s = value.trim()
+    if (s === "") return undefined
+    const n = Number(s)
+    return Number.isFinite(n) ? n : undefined
+  }
+  // 布尔/数组/对象/null/undefined 一律「没给」：Number(false)=0 / Number([])=0 /
+  // Number(true)=1 会击穿守卫，把畸形上游值编造成余额（与 pure.num 同族修复）。
+  return undefined
 }
 
 function readNum2(value, fallback) {
@@ -509,7 +536,7 @@ export async function completeTask(session, key, fetcher = fetch) {
       balance: readNum(data?.balance),
     }
   } catch (error) {
-    return { ok: false, message: String(error?.message ?? error).slice(0, 200) }
+    return { ok: false, message: redact(String(error?.message ?? error)).slice(0, 200) }
   }
 }
 
@@ -596,6 +623,6 @@ export async function bindInviteCode(session, inviteCode, deviceId, fetcher = fe
       alreadyActivated: data?.alreadyActivated === true,
     }
   } catch (error) {
-    return { ok: false, message: String(error?.message ?? error).slice(0, 200) }
+    return { ok: false, message: redact(String(error?.message ?? error)).slice(0, 200) }
   }
 }

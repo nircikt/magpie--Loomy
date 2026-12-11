@@ -38,7 +38,11 @@ import { readTeamUsage } from "./team.mjs"
 
 const { beijingCycleDate, balanceLine, windowsOf } = _pure
 
-const cache = new Map() // session -> { at, value }
+// 陷阱 #90：宿主把同一插件加载成两个模块实例（网关 / GUI），模块级 Map 不共享。
+// 缓存与 inflight 都挂 globalThis，两条路径才看到同一份额度读数。
+const cache = (globalThis[Symbol.for("loomy.usage.cache")] ??= new Map()) // session -> { at, value }
+const inflight = (globalThis[Symbol.for("loomy.usage.inflight")] ??= new Map()) // session -> Promise
+const epochBox = (globalThis[Symbol.for("loomy.usage.epoch")] ??= { n: 0 })
 
 /**
  * 热路径读数：**只读缓存**，绝不发请求。
@@ -72,18 +76,34 @@ export async function readUsage(credential, { now = Date.now(), fetcher = fetch,
     return hit.value
   }
 
-  let value
-  try {
-    value = await compute(credential, now, fetcher)
-  } catch (error) {
-    value = {
-      error: String(error?.message ?? error).slice(0, 300),
-      windows: [],
-      ...(error?.signIn === "expired" ? { signIn: "expired" } : {}),
+  // 并发去重：同一 session 的多次 usage() 共用一次 compute（卡片重绘 + 热路径
+  // 同时触发时不重复翻流水）。
+  const pending = inflight.get(key)
+  if (pending) return pending
+
+  const epoch = epochBox.n
+  const task = (async () => {
+    let value
+    try {
+      value = await compute(credential, now, fetcher)
+    } catch (error) {
+      value = {
+        error: String(error?.message ?? error).slice(0, 300),
+        windows: [],
+        ...(error?.signIn === "expired" ? { signIn: "expired" } : {}),
+      }
     }
+    // epoch 守卫：compute 期间若 clearUsageCache() 被调（如切换团队/签到后），
+    // 不把这份可能已过期的读数写回缓存（但仍返回给本次调用方）。
+    if (epoch === epochBox.n) cache.set(key, { at: now, value })
+    return value
+  })()
+  inflight.set(key, task)
+  try {
+    return await task
+  } finally {
+    if (inflight.get(key) === task) inflight.delete(key)
   }
-  cache.set(key, { at: now, value })
-  return value
 }
 
 async function compute(credential, now, fetcher) {
@@ -143,6 +163,10 @@ export function quotaToRemember(value, credential, now = Date.now()) {
   if (!quota?.known || !(quota.value > 0)) return undefined
   if (!quota.cycleDate) return undefined
   if (!_pure.quotaCoversCycle(quota.cycleDate, now)) return undefined
+  // 凭据里已有覆盖本业务日的有效上限（可能是签到刚写入的权威值）→ 推导值不得覆盖它，
+  // 否则慢 compute 落定后会把权威 500 抹成推导 480，错值固化一整天（BUG-1）。
+  const credHasCurrent = credential.dailyQuota > 0 && _pure.quotaCoversCycle(credential.dailyCycleDate, now)
+  if (credHasCurrent && quota.source !== "checkin") return undefined
   const same = credential.dailyQuota === quota.value && credential.dailyCycleDate === quota.cycleDate
   return same ? undefined : { dailyQuota: quota.value, dailyCycleDate: quota.cycleDate }
 }
@@ -176,4 +200,6 @@ export function exhausted(value) {
 
 export function clearUsageCache() {
   cache.clear()
+  inflight.clear()
+  epochBox.n += 1 // 让任何在途 compute 落定后不再写回旧读数
 }

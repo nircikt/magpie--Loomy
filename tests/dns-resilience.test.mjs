@@ -15,7 +15,7 @@ process.env.LOOMY_BUSY_DELAYS = "5,5,5"
 const { tokenRequest, fetchBalances, claimDailyQuota } = await import("../src/api.mjs")
 const { chatFetch } = await import("../src/chat.mjs")
 const { isConnectionLayerFailure } = await import("../src/resilience.mjs")
-const { LoomyAuthPlugin } = await import("../index.mjs")
+const { LoomyAuthPlugin, _internal } = await import("../index.mjs")
 
 import test from "node:test"
 import assert from "node:assert/strict"
@@ -178,6 +178,7 @@ function stubGlobalFetch(handlers) {
 }
 
 test("provider.models 缓存优先：第二次调用零网络请求（团队成员同步不再挡路）", async () => {
+  _internal.resetCaches()
   const env = stubGlobalFetch([
     ["/user/identity", () => json(200, IDENT)],
     ["/api/v1/models", () => json(200, CATALOG)],
@@ -205,6 +206,7 @@ test("provider.models 缓存优先：第二次调用零网络请求（团队成�
 })
 
 test("provider.models：团队身份接口 ENOTFOUND 不致命，目录照常返回", async () => {
+  _internal.resetCaches()
   const env = stubGlobalFetch([
     ["/user/identity", () => Promise.reject(enotfound())],
     ["/api/v1/models", () => json(200, CATALOG)],
@@ -225,6 +227,7 @@ test("provider.models：团队身份接口 ENOTFOUND 不致命，目录照常返
 })
 
 test("团队身份失败后 60 秒熔断：另一个账号的目录刷新不再等身份接口", async () => {
+  _internal.resetCaches() // globalThis 共享态：清掉上一个用例留下的熔断/缓存
   const env = stubGlobalFetch([
     ["/user/identity", () => Promise.reject(enotfound())],
     ["/api/v1/models", () => json(200, CATALOG)],
