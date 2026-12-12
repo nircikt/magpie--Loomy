@@ -72,7 +72,7 @@ import { claimDailyQuota, loginBySmsCode, fetchBalances, sendSmsCode, fetchOnboa
 import { staticModels, liveModels } from "./src/models.mjs"
 import { readUsage, publicUsage, quotaToRemember, clearUsageCache, hotUsage } from "./src/usage.mjs"
 import { chatFetch } from "./src/chat.mjs"
-import { inviteCandidates, ownerTag, rememberInviteCodes } from "./src/invite-store.mjs"
+import { inviteCandidates, markInviteCodeDead, ownerTag, rememberInviteCodes } from "./src/invite-store.mjs"
 import { createTeamModeController } from "./src/team-mode.mjs"
 import { pickCredential as pickCredentialStore, readAuthFile } from "./src/store.mjs"
 
@@ -385,6 +385,13 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
           clearUsageCache()
         } else if (r.ok && r.alreadyActivated) {
           log(`本号已兑换过邀请码（${picked}），跳过`)
+        } else if (_pure.inviteRejectionIsPermanent(r.message)) {
+          // 死码 / 已用尽：记进库、下次不再挑它。这一步算「没东西可领」，
+          // 不算签到失败 —— 否则每天都会挂一条假的「未完成」。
+          try {
+            markInviteCodeDead(picked)
+          } catch { /* 记不住不影响本次 */ }
+          log(`邀请码 ${picked} 上游判定不可用，已从候选里剔除：${r.message}`, "warn")
         } else {
           failures.push(`邀请码：${r.message}`)
           log(`邀请码兑换失败：${r.message}`, "warn")
