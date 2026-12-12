@@ -259,7 +259,7 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
 
   // 目录拉取（models() 的真身）：团队身份同步 + liveModels + 失败兜底/短 TTL。
   // 抽成闭包函数而非对象方法，避免依赖 `this`（宿主可能解构调用 models）。
-  const fetchModelsFor = async (credential, teamMode) => {
+  const fetchModelsFor = async (credential, teamMode, fetcher = undefined) => {
     const fallback = staticModels()
     if (teamMode && Date.now() >= teamSyncBox.downUntil) {
       try {
@@ -274,7 +274,7 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
       }
     }
     try {
-      const models = await liveModels(credential.session, fallback)
+      const models = await liveModels(credential.session, fallback, fetcher)
       catalog.set(credential.session, { at: Date.now(), models })
       return models
     } catch (error) {
@@ -304,13 +304,23 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
    * `persist=false` 用于 tool：tool 里没有账号作用域，`client.auth.set` 写回可能落到
    * 别的账号，所以只做真实的领取 + 不写回（下一次卡片刷新会补上权威值）。
    */
-  const runCheckin = async ({ getAuth, providerId = PROVIDER, persist = true } = {}) => {
+  const runCheckin = async ({ getAuth, providerId = PROVIDER, persist = true, signal } = {}) => {
+    // AC7：宿主 55s 硬限 / 用户取消必须像 401 一样**穿透**，不能被下面 ②③ 的
+    // soft catch 吞成 done/claimed —— 否则 agent 以为今天查过了，真正可领的奖励静默丢失。
+    const aborted = () => signal?.aborted === true
+    const bail = () => {
+      const error = new Error(signal?.reason?.message || "checkin cancelled")
+      error.name = "AbortError"
+      throw error
+    }
     const auth = await getAuth()
+    if (aborted()) bail()
     const credential = _pure.credentialOf(auth)
     if (!credential) return { outcome: "failed", message: "未登录" }
 
     // ① 每日额度
     const claim = await claimDailyQuota(credential.session)
+    if (aborted()) bail()
     const result = _pure.checkinOutcome(claim)
     if (claim.ok) {
       // 签到是拿到 `dailyQuota` 的**权威时刻**：记进凭据并清缓存，
@@ -318,6 +328,7 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
       if (persist) await remember(providerId, auth, quotaPatch(claim), getAuth)
       clearUsageCache()
     }
+    if (aborted()) bail()
 
     const extras = []
 
@@ -342,8 +353,10 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
         clearUsageCache()
       }
     } catch (e) {
+      if (aborted()) bail()
       log(`新手任务领取跳过：${e?.message ?? e}`, "warn")
     }
+    if (aborted()) bail()
 
     // ③ 邀请码 —— **签到时才兑换，不在登录时**
     //
@@ -365,8 +378,10 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
         }
       }
     } catch (e) {
+      if (aborted()) bail()
       log(`邀请码兑换跳过：${e?.message ?? e}`, "warn")
     }
+    if (aborted()) bail()
 
     if (extras.length) result.message += ` · ${extras.join(" · ")}`
     return result
@@ -692,6 +707,7 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
             getAuth: async () => record,
             providerId: PROVIDER,
             persist: false,
+            signal: ctx?.abort,
           })
           return { provider: PROVIDER, accountId: record?.accountId ?? credential.accountId ?? "", ...result }
         },
@@ -703,7 +719,15 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
         args: { type: "object", properties: {}, additionalProperties: false },
         async execute(_args = {}, ctx = {}) {
           const { credential } = toolCredential(ctx?.directory ?? "")
-          const models = await fetchModelsFor(credential, null)
+          // P5：宿主 55s abort 必须透传。fetchModels 是全局 fetch 的薄封装，
+          // 用一个临时 fetcher 把 signal 并进去（保留内部 20s timeout 的独立信号）。
+          const fetcher = ctx?.abort
+            ? (url, init = {}) => fetch(url, {
+              ...init,
+              signal: AbortSignal.any([ctx.abort, init.signal].filter(Boolean)),
+            })
+            : undefined
+          const models = await fetchModelsFor(credential, null, fetcher)
           // ⚠ 目录是 **id → 模型** 的映射（`src/models.mjs` 的 staticModels/liveModels），
           //   不是数组 —— 直接 .map 会 TypeError（本轮真机探针就抓到这一下）。
           const entries = Object.entries(models ?? {})
