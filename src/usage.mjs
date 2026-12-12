@@ -66,7 +66,7 @@ export function hotUsage(credential, now = Date.now()) {
  * @param options.now epoch 毫秒（注入以便测试）
  * @param options.fast `true` = 请求热路径：只读缓存、零网络请求
  */
-export async function readUsage(credential, { now = Date.now(), fetcher = fetch, fast = false } = {}) {
+export async function readUsage(credential, { now = Date.now(), fetcher = fetch, fast = false, signal } = {}) {
   if (fast) return hotUsage(credential, now)
 
   const key = credential.session
@@ -79,7 +79,30 @@ export async function readUsage(credential, { now = Date.now(), fetcher = fetch,
   // 并发去重：同一 session 的多次 usage() 共用一次 compute（卡片重绘 + 热路径
   // 同时触发时不重复翻流水）。
   const pending = inflight.get(key)
-  if (pending) return pending
+  // W8/AJ2/Y20：共享 promise 绝不能带「发起方」的 signal —— 一个 status 工具被宿主
+  // 55s 取消后把失败写进共享结果，会把同时刷卡片的调用方一起毒化 5 秒。
+  // 搭车方被取消 → 只对它自己抛 AbortError，不动共享 promise、不动缓存。
+  if (pending) {
+    if (signal?.aborted) {
+      const error = new Error(signal.reason?.message || "usage cancelled")
+      error.name = "AbortError"
+      throw error
+    }
+    let onAbort
+    const aborted = new Promise((_, reject) => {
+      onAbort = () => {
+        const error = new Error(signal.reason?.message || "usage cancelled")
+        error.name = "AbortError"
+        reject(error)
+      }
+      signal?.addEventListener?.("abort", onAbort, { once: true })
+    })
+    try {
+      return await Promise.race([pending, aborted])
+    } finally {
+      signal?.removeEventListener?.("abort", onAbort)
+    }
+  }
 
   const epoch = epochBox.n
   const task = (async () => {
@@ -87,6 +110,11 @@ export async function readUsage(credential, { now = Date.now(), fetcher = fetch,
     try {
       value = await compute(credential, now, fetcher)
     } catch (error) {
+      // 发起方自己被取消：不写失败缓存（下一次该重试），返回可识别的取消结果
+      // 给发起方；搭车方走上面的 Promise.race，拿不到这个对象。
+      if (signal?.aborted || error?.name === "AbortError") {
+        return { __abort: true, error: "cancelled", windows: [] }
+      }
       value = {
         error: String(error?.message ?? error).slice(0, 300),
         windows: [],
@@ -95,12 +123,19 @@ export async function readUsage(credential, { now = Date.now(), fetcher = fetch,
     }
     // epoch 守卫：compute 期间若 clearUsageCache() 被调（如切换团队/签到后），
     // 不把这份可能已过期的读数写回缓存（但仍返回给本次调用方）。
-    if (epoch === epochBox.n) cache.set(key, { at: now, value })
+    if (epoch === epochBox.n && !value?.__abort) cache.set(key, { at: now, value })
     return value
   })()
   inflight.set(key, task)
   try {
-    return await task
+    const value = await task
+    // 发起方拿到自己的取消标记 → 转成异常，同时不污染缓存/共享 promise
+    if (value?.__abort) {
+      const error = new Error(signal?.reason?.message || "usage cancelled")
+      error.name = "AbortError"
+      throw error
+    }
+    return value
   } finally {
     if (inflight.get(key) === task) inflight.delete(key)
   }

@@ -17,13 +17,23 @@ import { configDir, pickCredential, readAuthFile } from "../src/store.mjs"
 
 const SESSION = "0123456789abcdef0123456789abcdef" // 32 hex: the shape the plugin normalizes
 
+/** 断言抛出并**返回**那个错误（assert.throws 返回 undefined，拿不到 .message/.available）。 */
+function catchOf(fn) {
+  try {
+    fn()
+  } catch (e) {
+    return e
+  }
+  throw new Error("expected the call to throw, but it returned")
+}
+
 function storeDir(records) {
   const dir = mkdtempSync(path.join(tmpdir(), "loomy-store-"))
   writeFileSync(path.join(dir, "plugin-auth.json"), JSON.stringify(records), "utf8")
   return dir
 }
 
-test("E1 pickCredential prefers the bare provider id and rejects records with no session", () => {
+test("E1 pickCredential never silently picks one of several accounts", () => {
   const credentialOf = (record) => (typeof record?.access === "string" && record.access.trim()
     ? { session: record.access.trim() }
     : null)
@@ -33,9 +43,28 @@ test("E1 pickCredential prefers the bare provider id and rejects records with no
     "loomy#empty": { type: "success", access: "" },
     "other#x": { type: "success", access: "cccccccccccccccccccccccccccccccc" },
   }
-  const picked = pickCredential({ authFile, provider: "loomy", credentialOf })
+  // AI8：多账号（>1 份可用凭据）且未指定 account → 必须报错并列出候选，
+  // 绝不静默把字典序第一个当成「当前会话那个号」。
+  const error = catchOf(() => pickCredential({ authFile, provider: "loomy", credentialOf }))
+  assert.match(String(error.message), /account_required/)
+  assert.equal(error.available.length, 2)
+
+  // 显式指定后精确命中，且空记录不算候选
+  const picked = pickCredential({ authFile, provider: "loomy", credentialOf, account: "loomy" })
   assert.equal(picked.id, "loomy")
   assert.equal(picked.credential.session, SESSION)
+
+  const byAccountId = pickCredential({
+    authFile: { "loomy#1": { access: SESSION, accountId: "177****6242" }, "loomy#2": { access: "d".repeat(32) } },
+    provider: "loomy",
+    credentialOf,
+    account: "177****6242",
+  })
+  assert.equal(byAccountId.id, "loomy#1")
+
+  // 指定了不存在的账号 → 列可用账号，不回落
+  const missing = catchOf(() => pickCredential({ authFile, provider: "loomy", credentialOf, account: "loomy#nope" }))
+  assert.match(String(missing.message), /account_not_found/)
 })
 
 test("E2 pickCredential falls back to a suffixed account and returns null when nothing parses", () => {

@@ -3,6 +3,18 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.15 — 2026-12-13
+
+第二轮工具审计（对照 dsh-plugin-dev AC7 / AL16 / AI8 / W8）修掉五处静默错：
+
+- **取消只做了步骤间检查，没有透传到上游**：`runCheckin` 现在造一个 `AbortSignal.any([宿主 signal, 内部 timeout])` 的 fetcher，逐跳传给 `claimDailyQuota` / `fetchOnboarding` / `claimAllTasks` / `pickInviteFor` / `bindInviteCode`。以前宿主 55s 断了以后，正在飞的 first-login / onboarding / activation 仍会跑到服务端继续写、继续计费。
+- **部分失败仍报成功（AL16）**：新手任务整批失败、邀请码兑换失败，以前只写日志；现在归并进 `failures[]`，最终 `outcome` 改判 `failed`，已到手的加分明细如实保留在 message 前段。
+- **多账号静默串号（AI8）**：`pickCredential` 以前按「裸 id 优先 + 字典序」挑第一个可用记录。现在有多个可用凭据而未指定 `account` 时抛 `account_required` 并列出候选；指定了不存在的账号抛 `account_not_found`；三个工具都新增 `account` 参数（authKey 或 accountId 均可精确命中）。
+- **usage inflight 取消污染（W8/AJ2/Y20）**：`readUsage` 的共享 promise 不再绑定发起方 signal。发起方被取消 → 打 `__abort` 标记、不写 5s 失败缓存、对自己抛 `AbortError`；搭车方各带自己的 signal 走 `Promise.race`，一个 status 工具超时不会让同时刷新的卡片一起显示「查询失败」。
+- **文档漂移**：README 两处「登录时自动兑换邀请码」改为「签到时」；CHECKLIST A 表补 18（tool 形状/abort/多账号）与 19（部分失败报 failed）两条门禁。
+
+测试 329/329（新增 F1–F4：[tests/audit11-checkin-partial.test.mjs](tests/audit11-checkin-partial.test.mjs)），`check.mjs` 0 fail 0 warn，`check-ua.mjs` 失败 0。
+
 ## 0.3.14 — 2026-12-13
 
 按 dsh-plugin-dev §P5 / AC7 复查 0.3.13 新加的三个 tool，又抓到两处真实缺口：
