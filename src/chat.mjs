@@ -902,8 +902,13 @@ function withinMs(promise, ms) {
   if (!(ms > 0)) return promise
   let timer
   const gate = new Promise((resolve) => {
+    // ⚠ 绝不能 unref()：被计时的那个 promise 常常不持有任何 event-loop handle
+    //   （`reader.read()` 挂在一个永不 settle 的流上就是如此）。unref 之后事件循环
+    //   没有别的 handle 会立刻排空 —— 在宿主里是「超时看门狗永不触发」，
+    //   在 node --test 里是 `cancelledByParent: Promise resolution is still pending
+    //   but the event loop has already resolved`（KNOWN_ISSUES 陷阱 #9 同族）。
+    //   这里的 timer 由下面的 finally 精确清理，不会把进程钉住。
     timer = setTimeout(() => resolve(PEEK_TIMED_OUT), ms)
-    timer.unref?.() // 别让这个计时器把进程钉住
   })
   return Promise.race([promise, gate]).finally(() => clearTimeout(timer))
 }

@@ -7,6 +7,7 @@
 // an idle cap (LOOMY_ERROR_PEEK_MS, default 10s) and cancels as soon as it has enough.
 import test from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 
 process.env.LOOMY_BUSY_DELAYS = "1,1,1"
 process.env.LOOMY_BUSY_BUDGET_MS = "50"
@@ -95,4 +96,16 @@ test("D3 a normal small error body is still classified exactly as before", async
   const body = await res.json()
   assert.equal(res.status, 429, "没钱 = 账号级限流，保持 429")
   assert.match(body.error.message, /积分余额不足/, "上游原文保留")
+})
+
+// 静态守门：空闲上限的计时器一旦被 unref，遇上看门狗这类「唯一等待物就是定时器」的场景
+// 会永不触发（宿主里静默失效，node --test 里表现为 cancelledByParent）。
+// 2026-12-13 就是这条在 CI 上炸的，本地 Windows 恰好被别的 handle 掩盖。
+test("D4 the idle-cap timer must not be unref'd", () => {
+  const src = readFileSync(new URL("../src/chat.mjs", import.meta.url), "utf8")
+  const start = src.indexOf("function withinMs(")
+  assert.ok(start > 0, "withinMs 仍存在")
+  const body = src.slice(start, src.indexOf("\n}", start))
+  const code = body.split("\n").filter((line) => !line.trimStart().startsWith("*") && !line.trimStart().startsWith("//")).join("\n")
+  assert.ok(!/unref/.test(code), "withinMs 的可执行代码里不许出现 unref")
 })
