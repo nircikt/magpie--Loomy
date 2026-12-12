@@ -3,6 +3,17 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.13 — 2026-12-13
+
+补上唯一缺的那块功能：**tool 钩子**（`status` / `checkin` / `models`）。全量 323/323 绿、`check.mjs` 0 fail 0 warn、`check-ua.mjs` 0 fail；三个工具都在真机上跑通。
+
+- **`status`**：账号（打码）、今日池 `used/limit/resetsAt`、永久池 `display`、团队模式。用来自查「这个号为什么没被路由选中」——额度用尽会沉底。真机 3103 ms，读到 `4880 / 5000 积分` + 永久 `14036 积分`。
+- **`checkin`**：幂等签到（当日额度 + 新手任务 + 邀请码），复用卡片那条实现的**同一份** `runCheckin`，不另写一遍（同一派生量写两遍正是 BUG #360/#386 的形态）。真机 3900 ms，返回契约值 `done`，文案「今日额度已刷新（4880/5000 积分）」，不虚报 `claimed`。
+- **`models`**：上游 `/api/v1/models` 的真实 chat 目录（12 条），标出插件声明项与 `toolCall` 能力。真机 360 ms。
+- 凭据读取新增 `src/store.mjs`：**只读** `plugin-auth.json`（`MAGPIE_CONFIG_DIR` 优先），写一律仍走 `client.auth.set`（tool 里没有账号作用域，直接落盘会撞陷阱 #185）。
+- 无凭据时三个工具统一报 `no_login` 并给出重新登录的指引，不编 0、不假装成功。
+- 新增 6 例回归（`tests/audit11-tools.test.mjs`）：裸 id 优先/后缀回退/坏 JSON 不抛/配置目录优先级/工具声明是合法 JSON Schema 短名/无凭据报 no_login。
+
 ## 0.3.12 — 2026-12-13
 
 第十一轮全面自检（红队三路只读审计 + 实测探针）。全量 316/316 绿（0 fail）、`check.mjs` 0 fail 0 warn、`check-ua.mjs` 0 fail：

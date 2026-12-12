@@ -74,6 +74,7 @@ import { readUsage, publicUsage, quotaToRemember, clearUsageCache, hotUsage } fr
 import { chatFetch } from "./src/chat.mjs"
 import { inviteCandidates, ownerTag, rememberInviteCodes } from "./src/invite-store.mjs"
 import { createTeamModeController } from "./src/team-mode.mjs"
+import { pickCredential as pickCredentialStore, readAuthFile } from "./src/store.mjs"
 
 const API_URL = `${INTEGRATION_BASE}/api/v1`
 
@@ -294,6 +295,94 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
       catalog.set(credential.session, { at: Date.now(), models: fallback, failed: true, static: true })
       return fallback
     }
+  }
+
+  /**
+   * 签到的真身。宿主钩子与 `tool.checkin` 共用同一份实现 —— 两条入口各写一份必然漂移
+   * （本仓 BUG #360/#386 都是「同一个派生量写了两遍」那一类）。
+   *
+   * `persist=false` 用于 tool：tool 里没有账号作用域，`client.auth.set` 写回可能落到
+   * 别的账号，所以只做真实的领取 + 不写回（下一次卡片刷新会补上权威值）。
+   */
+  const runCheckin = async ({ getAuth, providerId = PROVIDER, persist = true } = {}) => {
+    const auth = await getAuth()
+    const credential = _pure.credentialOf(auth)
+    if (!credential) return { outcome: "failed", message: "未登录" }
+
+    // ① 每日额度
+    const claim = await claimDailyQuota(credential.session)
+    const result = _pure.checkinOutcome(claim)
+    if (claim.ok) {
+      // 签到是拿到 `dailyQuota` 的**权威时刻**：记进凭据并清缓存，
+      // 让卡片立刻反映新的上限（而不是等 60 秒 TTL）
+      if (persist) await remember(providerId, auth, quotaPatch(claim), getAuth)
+      clearUsageCache()
+    }
+
+    const extras = []
+
+    // ② 新手任务
+    try {
+      const state = await fetchOnboarding(credential.session)
+      const { claimed, failed } = await claimAllTasks(credential.session, state.tasks)
+      // 领取失败（部分或全部）≠「无可领」：只有全部成功才缓存 10 分钟的空结果，
+      // 否则用失败短 TTL 记一份**真实窗口**（还在的任务照样画出来），30 秒后才重试。
+      // 以前无条件写 value:null 会让卡片 10 分钟看不到最多 1 万分的新手任务。
+      const window = _pure.onboardingWindow(state.tasks, state.total)
+      onboardingCache.set(credential.session, failed.length > 0
+        ? { at: Date.now(), value: window, failed: true }
+        : { at: Date.now(), value: null })
+      // alreadyCompleted 的项重复领取也回 200，但**没有新积分** ——
+      // 计入 gained 会虚报（如 +10000）。只统计真正新领到的。
+      const fresh = claimed.filter((x) => !x.alreadyCompleted)
+      if (fresh.length > 0) {
+        const gained = fresh.reduce((n, x) => n + (Number(x.points) || 0), 0)
+        log(`新手任务领到 ${fresh.length} 项（+${gained} 分）${failed.length ? `，${failed.length} 项失败` : ""}`)
+        extras.push(`新手任务 +${gained} 分`)
+        clearUsageCache()
+      }
+    } catch (e) {
+      log(`新手任务领取跳过：${e?.message ?? e}`, "warn")
+    }
+
+    // ③ 邀请码 —— **签到时才兑换，不在登录时**
+    //
+    // 为什么改到这里：邀请码的有效期是「帐号存在期间」，不是「注册那一刻」。
+    // 放在签到里，既覆盖了「新号第一次签到」，也覆盖了「老号后来才决定用」，
+    // 不用在注册流程里塞一个输入框。
+    try {
+      const picked = await pickInviteFor(credential.session)
+      if (picked) {
+        const r = await bindInviteCode(credential.session, picked)
+        if (r.ok && !r.alreadyActivated) {
+          log(`已兑换邀请码 ${picked}（邀请人 +${_pure.INVITE_REWARD_POINTS}，本号 +${_pure.INVITE_REWARD_POINTS}）`)
+          extras.push(`邀请码 +${_pure.INVITE_REWARD_POINTS} 分`)
+          clearUsageCache()
+        } else if (r.ok && r.alreadyActivated) {
+          log(`本号已兑换过邀请码（${picked}），跳过`)
+        } else {
+          log(`邀请码兑换失败（不影响签到）：${r.message}`, "warn")
+        }
+      }
+    } catch (e) {
+      log(`邀请码兑换跳过：${e?.message ?? e}`, "warn")
+    }
+
+    if (extras.length) result.message += ` · ${extras.join(" · ")}`
+    return result
+  }
+
+  /** tool 侧取凭据：只读盘，不写（写凭据一律走 client.auth.set）。 */
+  const toolCredential = (directory = "") => {
+    const picked = pickCredentialStore({
+      authFile: readAuthFile({ directory }),
+      provider: PROVIDER,
+      credentialOf: _pure.credentialOf,
+    })
+    if (!picked) {
+      throw new Error("no_login: 本机没有可用的 Loomy 凭据 —— 先在插件页登录（粘贴 session 或短信验证码登录）")
+    }
+    return picked
   }
 
   return {
@@ -550,71 +639,87 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
        *   不是签到的前置条件。
        */
       async checkin(getAuth, provider) {
-        const auth = await getAuth()
-        const credential = _pure.credentialOf(auth)
-        if (!credential) return { outcome: "failed", message: "未登录" }
+        return runCheckin({ getAuth, providerId: provider?.id ?? PROVIDER, persist: true })
+      },
+    },
 
-        // ① 每日额度
-        const claim = await claimDailyQuota(credential.session)
-        const result = _pure.checkinOutcome(claim)
-        if (claim.ok) {
-          // 签到是拿到 `dailyQuota` 的**权威时刻**：记进凭据并清缓存，
-          // 让卡片立刻反映新的上限（而不是等 60 秒 TTL）
-          await remember(provider?.id ?? PROVIDER, auth, quotaPatch(claim), getAuth)
-          clearUsageCache()
-        }
-
-        const extras = []
-
-        // ② 新手任务
-        try {
-          const state = await fetchOnboarding(credential.session)
-          const { claimed, failed } = await claimAllTasks(credential.session, state.tasks)
-          // 领取失败（部分或全部）≠「无可领」：只有全部成功才缓存 10 分钟的空结果，
-          // 否则用失败短 TTL 记一份**真实窗口**（还在的任务照样画出来），30 秒后才重试。
-          // 以前无条件写 value:null 会让卡片 10 分钟看不到最多 1 万分的新手任务。
-          const window = _pure.onboardingWindow(state.tasks, state.total)
-          onboardingCache.set(credential.session, failed.length > 0
-            ? { at: Date.now(), value: window, failed: true }
-            : { at: Date.now(), value: null })
-          // alreadyCompleted 的项重复领取也回 200，但**没有新积分** ——
-          // 计入 gained 会虚报（如 +10000）。只统计真正新领到的。
-          const fresh = claimed.filter((x) => !x.alreadyCompleted)
-          if (fresh.length > 0) {
-            const gained = fresh.reduce((n, x) => n + (Number(x.points) || 0), 0)
-            log(`新手任务领到 ${fresh.length} 项（+${gained} 分）${failed.length ? `，${failed.length} 项失败` : ""}`)
-            extras.push(`新手任务 +${gained} 分`)
-            clearUsageCache()
+    // ═══ ⑧ tool 钩子 ═══════════════════════════════════════════════
+    //
+    // 为什么要有：卡片能看到的东西，agent 也得能自己查、自己领 —— 否则「挂在路由组里
+    // 不干活」时，它连自己为什么被跳过都说不清（额度、目录、登录态全在 GUI 里）。
+    //
+    // ⚠ 三条规矩（dsh-plugin-dev §P5 / §8）：
+    //   1. execute 返回**可 JSON 序列化的对象**，不是 Response、不是字符串；
+    //   2. ctx.abort 是宿主给的 55s 硬限，必须透传给所有上游请求；
+    //   3. 只报实测到的数字 —— 拿不到就明说拿不到，不许编 0（BUG #371/#377 那类）。
+    tool: {
+      status: {
+        description:
+          "查看讯飞 Loomy 账号实况：登录账号（打码）、今日池与永久池的已用/上限、新手任务可领积分、团队模式开关。用于自查「为什么这个号没被路由选中」——额度用尽会沉底。",
+        args: { type: "object", properties: {}, additionalProperties: false },
+        async execute(_args = {}, ctx = {}) {
+          const { id, record, credential } = toolCredential(ctx?.directory ?? "")
+          // readUsage 的第二个参数是 { now, fetcher, fast } —— 把宿主 55s 的 abort
+          // 透进 fetcher（宿主超时后上游连接必须跟着断，否则白烧一次额度）
+          const fetcher = ctx?.abort ? (input, init) => fetch(input, { ...init, signal: ctx.abort }) : undefined
+          const value = await readUsage(credential, { fetcher })
+          const usage = publicUsage(value)
+          const onboarding = value._team ? null : await onboardingWindowFor(credential)
+          return {
+            provider: PROVIDER,
+            authKey: id,
+            accountId: record?.accountId ?? credential.accountId ?? "",
+            phone: _pure.maskPhone?.(record?.phone ?? credential.phone ?? "") ?? "",
+            // 这是**宿主记录值**，不是上游判据：上游对已过期的记录也可能照常放行
+            // （本机实测记录写 12-07，聊天仍 200）。所以只报事实，不据此断言「已失效」。
+            authRecordExpiresAt: Number.isFinite(record?.expires) && record.expires > 0
+              ? new Date(record.expires).toISOString()
+              : null,
+            teamMode: value._team === true,
+            windows: [...(usage.windows ?? []), ...(onboarding ? [onboarding] : [])],
           }
-        } catch (e) {
-          log(`新手任务领取跳过：${e?.message ?? e}`, "warn")
-        }
+        },
+      },
 
-        // ③ 邀请码 —— **签到时才兑换，不在登录时**
-        //
-        // 为什么改到这里：邀请码的有效期是「帐号存在期间」，不是「注册那一刻」。
-        // 放在签到里，既覆盖了「新号第一次签到」，也覆盖了「老号后来才决定用」，
-        // 不用在注册流程里塞一个输入框。
-        try {
-          const picked = await pickInviteFor(credential.session)
-          if (picked) {
-            const r = await bindInviteCode(credential.session, picked)
-            if (r.ok && !r.alreadyActivated) {
-              log(`已兑换邀请码 ${picked}（邀请人 +${_pure.INVITE_REWARD_POINTS}，本号 +${_pure.INVITE_REWARD_POINTS}）`)
-              extras.push(`邀请码 +${_pure.INVITE_REWARD_POINTS} 分`)
-              clearUsageCache()
-            } else if (r.ok && r.alreadyActivated) {
-              log(`本号已兑换过邀请码（${picked}），跳过`)
-            } else {
-              log(`邀请码兑换失败（不影响签到）：${r.message}`, "warn")
-            }
+      checkin: {
+        description:
+          "执行一次 Loomy 签到（幂等）：刷新当日赠送额度、领新手任务、兑换邀请码。返回契约六值之一的 outcome 与真实到手的加分说明；今天已领会返回 done，不会虚报 claimed。",
+        args: { type: "object", properties: {}, additionalProperties: false },
+        async execute(_args = {}, ctx = {}) {
+          // persist=false：tool 里没有账号作用域，写回可能落到别的号
+          const { credential, record } = toolCredential(ctx?.directory ?? "")
+          const result = await runCheckin({
+            getAuth: async () => record,
+            providerId: PROVIDER,
+            persist: false,
+          })
+          return { provider: PROVIDER, accountId: record?.accountId ?? credential.accountId ?? "", ...result }
+        },
+      },
+
+      models: {
+        description:
+          "列出当前 Loomy 账号此刻真实可用的模型目录（上游 /api/v1/models 的 chat 条目），标出插件声明的那几个。用来判断「模型不在目录里」还是「在目录里但上游忙」。",
+        args: { type: "object", properties: {}, additionalProperties: false },
+        async execute(_args = {}, ctx = {}) {
+          const { credential } = toolCredential(ctx?.directory ?? "")
+          const models = await fetchModelsFor(credential, null)
+          // ⚠ 目录是 **id → 模型** 的映射（`src/models.mjs` 的 staticModels/liveModels），
+          //   不是数组 —— 直接 .map 会 TypeError（本轮真机探针就抓到这一下）。
+          const entries = Object.entries(models ?? {})
+          const declared = new Set(Object.keys(staticModels()))
+          return {
+            provider: PROVIDER,
+            count: entries.length,
+            models: entries.map(([id, m]) => ({
+              id,
+              name: m?.name ?? "",
+              declared: declared.has(id),
+              context: m?.limit?.context ?? null,
+              toolCall: m?.capabilities?.toolcall === true,
+            })),
           }
-        } catch (e) {
-          log(`邀请码兑换跳过：${e?.message ?? e}`, "warn")
-        }
-
-        if (extras.length) result.message += ` · ${extras.join(" · ")}`
-        return result
+        },
       },
     },
 
