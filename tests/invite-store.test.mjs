@@ -1,13 +1,23 @@
 // 自动邀请的本地码库：不读官方客户端，只攒自己的码。
 import test from "node:test"
 import assert from "node:assert/strict"
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
 import { inviteCandidates, loadInviteStore, ownerTag, rememberInviteCodes } from "../src/invite-store.mjs"
 
-const tmp = () => join(mkdtempSync(join(tmpdir(), "loomy-invite-")), "invites.json")
+// ⚠ 临时目录必须登记后统一删：以前每次跑测试都往 %TEMP% 里扔几十个空 loomy-invite-* 目录，
+//   跑十轮就是几百个，谁也不管。
+const made = []
+const tmp = () => {
+  const dir = mkdtempSync(join(tmpdir(), "loomy-invite-"))
+  made.push(dir)
+  return join(dir, "invites.json")
+}
+test.after(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true })
+})
 const A = "a".repeat(32)
 const B = "b".repeat(32)
 
