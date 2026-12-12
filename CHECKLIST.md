@@ -81,6 +81,18 @@
             忙 → 退避重试（仍忙 503）、没钱 → 429 + Retry-After、认不出的 429 原样透传；
             loader 的 fetch 只调 hotUsage()（零请求）；连接层失败落 503/504 不落 502
       出处：internals §9 · src/resilience.mjs
+
+□ 18. tool 钩子（status / checkin / models）形状与取消语义
+      判据：node --test tests/audit11-tools.test.mjs 全绿 ——
+            args 是 JSON Schema（type:object + additionalProperties:false）；
+            ctx.abort 并进出站 fetch（AbortSignal.any），取消抛 AbortError 而不是 done；
+            多账号未指定 account 时报 account_required 并列候选，绝不静默挑一个
+      出处：dsh-plugin-dev §P5 / AC7 / AI8 · src/store.mjs
+
+□ 19. 部分失败必须报 failed
+      判据：新手任务/邀请码任一步失败 → outcome: failed，已到手明细保留；
+            不再因为 ① first-login 成功就报 done/claimed（AL16）
+      出处：index.mjs runCheckin
 ```
 
 ---

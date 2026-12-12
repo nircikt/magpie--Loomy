@@ -181,7 +181,7 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
    *   反过来，**已邀请过我的那个码**要排除：不然 A 邀请 B、B 又邀请 A，
    *   平台侧可能视作互刷。
    */
-  const pickInviteFor = async (session) => {
+  const pickInviteFor = async (session, fetcher = undefined) => {
     // ① **判据只有一条：本号是否已经被邀请过。**
     //
     //    平台规则就这一条（客户端文案：「每个账号仅能兑换一次」「你已经兑换过积分啦」）。
@@ -190,7 +190,7 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
     //    `appliedInvitationCode` 只用于日志，不参与判断。
     let applied
     try {
-      const st = await fetchActivation(session)
+      const st = await fetchActivation(session, fetcher)
       if (st.activated) return undefined
       applied = st.appliedInvitationCode
     } catch {
@@ -201,7 +201,7 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
     // ② 本号自己的码要从候选里排除（不能自己邀请自己）
     let selfCode
     try {
-      const mine = await fetchInviteCodes(session)
+      const mine = await fetchInviteCodes(session, fetcher)
       selfCode = mine[0]?.code
       // 顺手把自己的码记进本地库：下一个新号登录时就有候选可挑
       try {
@@ -318,8 +318,15 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
     const credential = _pure.credentialOf(auth)
     if (!credential) return { outcome: "failed", message: "未登录" }
 
+    // 取消要**穿透到上游**：只做步骤间检查的话，宿主 55s 断了以后正在飞的
+    // first-login / onboarding / activation 仍会跑到服务端（继续写、继续计费）。
+    const mergeSignal = (init = {}) => (signal
+      ? { ...init, signal: AbortSignal.any([signal, init.signal].filter(Boolean)) }
+      : init)
+    const fetcher = signal ? (url, init) => fetch(url, mergeSignal(init)) : undefined
+
     // ① 每日额度
-    const claim = await claimDailyQuota(credential.session)
+    const claim = await claimDailyQuota(credential.session, fetcher ? { fetcher } : {})
     if (aborted()) bail()
     const result = _pure.checkinOutcome(claim)
     if (claim.ok) {
@@ -331,11 +338,14 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
     if (aborted()) bail()
 
     const extras = []
+    // AL16：任一奖励步骤失败就要报 failed（已到手的部分如实保留）——
+    // 只有全部步骤都成功（或本就没得领）才是 done/claimed。
+    const failures = []
 
     // ② 新手任务
     try {
-      const state = await fetchOnboarding(credential.session)
-      const { claimed, failed } = await claimAllTasks(credential.session, state.tasks)
+      const state = await fetchOnboarding(credential.session, fetcher)
+      const { claimed, failed } = await claimAllTasks(credential.session, state.tasks, fetcher)
       // 领取失败（部分或全部）≠「无可领」：只有全部成功才缓存 10 分钟的空结果，
       // 否则用失败短 TTL 记一份**真实窗口**（还在的任务照样画出来），30 秒后才重试。
       // 以前无条件写 value:null 会让卡片 10 分钟看不到最多 1 万分的新手任务。
@@ -352,8 +362,10 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
         extras.push(`新手任务 +${gained} 分`)
         clearUsageCache()
       }
+      if (failed.length > 0) failures.push(`新手任务 ${failed.length} 项领取失败`)
     } catch (e) {
       if (aborted()) bail()
+      failures.push(`新手任务：${e?.message ?? e}`)
       log(`新手任务领取跳过：${e?.message ?? e}`, "warn")
     }
     if (aborted()) bail()
@@ -364,9 +376,9 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
     // 放在签到里，既覆盖了「新号第一次签到」，也覆盖了「老号后来才决定用」，
     // 不用在注册流程里塞一个输入框。
     try {
-      const picked = await pickInviteFor(credential.session)
+      const picked = await pickInviteFor(credential.session, fetcher)
       if (picked) {
-        const r = await bindInviteCode(credential.session, picked)
+        const r = await bindInviteCode(credential.session, picked, undefined, fetcher)
         if (r.ok && !r.alreadyActivated) {
           log(`已兑换邀请码 ${picked}（邀请人 +${_pure.INVITE_REWARD_POINTS}，本号 +${_pure.INVITE_REWARD_POINTS}）`)
           extras.push(`邀请码 +${_pure.INVITE_REWARD_POINTS} 分`)
@@ -374,25 +386,33 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
         } else if (r.ok && r.alreadyActivated) {
           log(`本号已兑换过邀请码（${picked}），跳过`)
         } else {
-          log(`邀请码兑换失败（不影响签到）：${r.message}`, "warn")
+          failures.push(`邀请码：${r.message}`)
+          log(`邀请码兑换失败：${r.message}`, "warn")
         }
       }
     } catch (e) {
       if (aborted()) bail()
+      failures.push(`邀请码：${e?.message ?? e}`)
       log(`邀请码兑换跳过：${e?.message ?? e}`, "warn")
     }
     if (aborted()) bail()
 
     if (extras.length) result.message += ` · ${extras.join(" · ")}`
+    // AL16：部分失败必须报 failed（保留已到手明细），不能因为 ① 成功就说 done。
+    if (failures.length > 0) {
+      result.outcome = "failed"
+      result.message += `${result.message ? " · " : ""}未完成：${failures.join("；")}`
+    }
     return result
   }
 
   /** tool 侧取凭据：只读盘，不写（写凭据一律走 client.auth.set）。 */
-  const toolCredential = (directory = "") => {
+  const toolCredential = (directory = "", account = undefined) => {
     const picked = pickCredentialStore({
       authFile: readAuthFile({ directory }),
       provider: PROVIDER,
       credentialOf: _pure.credentialOf,
+      account,
     })
     if (!picked) {
       throw new Error("no_login: 本机没有可用的 Loomy 凭据 —— 先在插件页登录（粘贴 session 或短信验证码登录）")
@@ -671,9 +691,18 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
       status: {
         description:
           "查看讯飞 Loomy 账号实况：登录账号（打码）、今日池与永久池的已用/上限、新手任务可领积分、团队模式开关。用于自查「为什么这个号没被路由选中」——额度用尽会沉底。",
-        args: { type: "object", properties: {}, additionalProperties: false },
-        async execute(_args = {}, ctx = {}) {
-          const { id, record, credential } = toolCredential(ctx?.directory ?? "")
+        args: {
+          type: "object",
+          properties: {
+            account: {
+              type: "string",
+              description: "可选：目标账号的 authKey（loomy / loomy#xxx）或 accountId。多账号时必填，避免查错号。",
+            },
+          },
+          additionalProperties: false,
+        },
+        async execute(args = {}, ctx = {}) {
+          const { id, record, credential } = toolCredential(ctx?.directory ?? "", args?.account)
           // readUsage 的第二个参数是 { now, fetcher, fast } —— 把宿主 55s 的 abort
           // 透进 fetcher（宿主超时后上游连接必须跟着断，否则白烧一次额度）
           const fetcher = ctx?.abort ? (input, init) => fetch(input, { ...init, signal: ctx.abort }) : undefined
@@ -699,10 +728,19 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
       checkin: {
         description:
           "执行一次 Loomy 签到（幂等）：刷新当日赠送额度、领新手任务、兑换邀请码。返回契约六值之一的 outcome 与真实到手的加分说明；今天已领会返回 done，不会虚报 claimed。",
-        args: { type: "object", properties: {}, additionalProperties: false },
-        async execute(_args = {}, ctx = {}) {
+        args: {
+          type: "object",
+          properties: {
+            account: {
+              type: "string",
+              description: "可选：目标账号的 authKey（loomy / loomy#xxx）或 accountId。多账号时必填，避免查错号。",
+            },
+          },
+          additionalProperties: false,
+        },
+        async execute(args = {}, ctx = {}) {
           // persist=false：tool 里没有账号作用域，写回可能落到别的号
-          const { credential, record } = toolCredential(ctx?.directory ?? "")
+          const { credential, record } = toolCredential(ctx?.directory ?? "", args?.account)
           const result = await runCheckin({
             getAuth: async () => record,
             providerId: PROVIDER,
@@ -716,9 +754,18 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
       models: {
         description:
           "列出当前 Loomy 账号此刻真实可用的模型目录（上游 /api/v1/models 的 chat 条目），标出插件声明的那几个。用来判断「模型不在目录里」还是「在目录里但上游忙」。",
-        args: { type: "object", properties: {}, additionalProperties: false },
-        async execute(_args = {}, ctx = {}) {
-          const { credential } = toolCredential(ctx?.directory ?? "")
+        args: {
+          type: "object",
+          properties: {
+            account: {
+              type: "string",
+              description: "可选：目标账号的 authKey（loomy / loomy#xxx）或 accountId。多账号时必填，避免查错号。",
+            },
+          },
+          additionalProperties: false,
+        },
+        async execute(args = {}, ctx = {}) {
+          const { credential } = toolCredential(ctx?.directory ?? "", args?.account)
           // P5：宿主 55s abort 必须透传。fetchModels 是全局 fetch 的薄封装，
           // 用一个临时 fetcher 把 signal 并进去（保留内部 20s timeout 的独立信号）。
           const fetcher = ctx?.abort
