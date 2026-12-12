@@ -91,10 +91,26 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
 
   let model = ""
   let wantsStream = false
+  let parsedBody = null
   try {
-    const parsedBody = JSON.parse(bodyText)
+    parsedBody = JSON.parse(bodyText)
     model = parsedBody?.model ?? ""
-    wantsStream = parsedBody?.stream === true
+    // ⚠ truthy 判定：SDK 的流式开关不总是布尔 true，AI SDK / curl / 一些网关
+    //   会送 `stream:"true"` 或 `stream:1`。旧写法 `=== true` 会把这些请求当非流式，
+    //   上游回的 JSON 完成体就不会被折成 SSE —— 客户端报 "did not stream"。
+    wantsStream = parsedBody?.stream === true || parsedBody?.stream === 1 || parsedBody?.stream === "true"
+    // 流式必须显式声明 include_usage，否则 token 数不回，账单/额度对不上。
+    // 只在流式时加，且不动用户已经显式给过的值。
+    if (wantsStream && parsedBody && typeof parsedBody === "object" && !Array.isArray(parsedBody)) {
+      if (parsedBody.stream_options === undefined || parsedBody.stream_options === null ||
+          typeof parsedBody.stream_options !== "object") {
+        parsedBody.stream_options = { include_usage: true }
+        bodyText = JSON.stringify(parsedBody)
+      } else if (parsedBody.stream_options.include_usage === undefined) {
+        parsedBody.stream_options = { ...parsedBody.stream_options, include_usage: true }
+        bodyText = JSON.stringify(parsedBody)
+      }
+    }
   } catch {
     // 非 JSON body：原样透传
   }
@@ -224,7 +240,11 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
       method,
       headers: headersFor(renewTracing),
       body: body || undefined,
-      ...(proxy ? { proxy } : {}),
+      // ⚠ 三态：`undefined` = 不表态（宿主自己决定出站代理）；
+      //   `""` = **显式直连**（宿主自己的写法）；其它值 = 用户指定的代理。
+      //   旧写法 `proxy ? { proxy } : {}` 把 `""` 当成「没给」，于是「直连」永远发不出去 ——
+      //   正好毁掉连接层重试想逃开死代理的那次投递。
+      ...(proxy === undefined ? {} : { proxy }),
       redirect: "error", // 不吃 30x 带凭据跳转（docs/security.md §2）
       signal,
     }))
@@ -243,9 +263,18 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
       try {
         // 忙重试与连接层重试都要换一份新的 traceparent（另一条投递）；
         // 图片形态重发（②'）才复用同一条消息的追踪头。
+        //
+        // ⚠ 连接层重试**必须显式给出 proxy 字段**，不能留 undefined 继承宿主的：
+        //   首发不带 `proxy` 时，宿主会用它自己的出站代理（Bun 全局 / MAGPIE_*_PROXY）。
+        //   那个代理一旦挂了，重试若仍是 undefined 就**再走同一个死代理**，重试白做。
+        //   实测（2026-12-12 00:23–00:28）114 条失败全是
+        //   `proxyconnect tcp: dial tcp 127.0.0.1:7897: connection refused`
+        //   —— 首发失败、重试仍失败，整轮落到 502。
+        //   Loomy 是境内域名，直连既合法也更快；用户显式配了 LOOMY_PROXY 才用它。
+        //   `proxy: ""` 是宿主自己表示「显式直连」的写法（本仓 constants.mjs 有记录）。
         response = await sendOnce(bodyText, {
           renewTracing: attempt > 0 || connRetries > 0,
-          proxy: connRetries > 0 ? proxyRetry : undefined,
+          proxy: connRetries > 0 ? (proxyRetry || "") : undefined,
         })
       } catch (error) {
         // 只有**调用方**主动取消才往外抛；本插件自己的超时按上游失败处理
@@ -841,14 +870,106 @@ const INSPECT_STATUS = new Set([400, 429, 500, 502, 503, 504, 529])
  *   所以不能按分类需要只截 8 KiB —— 那样会把 9 KB JSON 错误体截成非法 JSON 交给宿主。
  *   上限放到 256 KiB：真实错误体远小于它，又给「无尽错误流」留了一道有界闸。
  */
-const ERROR_PEEK_LIMIT = 256 * 1024
+const ERROR_PEEK_LIMIT = (() => {
+  const raw = process.env.LOOMY_PEEK_TEST_CAP
+  const n = raw === undefined || raw.trim() === "" ? NaN : Number(raw)
+  return Number.isFinite(n) && n > 0 ? Math.min(n, 256 * 1024) : 256 * 1024
+})()
+
+/**
+ * 错误体的空闲上限（毫秒）：**没有新数据**超过这么久就当场收手并 `cancel()`。
+ *
+ * ⚠ 为什么必须限时（2026-12-13 第 11 轮自检）：旧写法是
+ *   `await response.clone().text()` —— **整份读完才 slice**，那个 slice 只限长度、不限时间。
+ *   上游回了一个 429/503 却把 body 挂在半空（或极慢地滴）时，这一次读会一直悬着，
+ *   而它发生在首字节看门狗与 2xx SSE 看门狗**之外**，唯一兜底是 `CHAT_TIMEOUT_MS`
+ *   （300 秒）。用户看到的就是「一次请求卡了五分钟」，且没有任何头绪。
+ *   改成 reader 直读 + 空闲上限后，最坏多花 10 秒，不会再吃掉整轮对话。
+ *   `ms <= 0` = 不限时（排障时可关，语义与 X4 一致）。
+ */
+const ERROR_PEEK_IDLE_MS = (() => {
+  const raw = process.env.LOOMY_ERROR_PEEK_MS
+  if (raw === undefined || raw.trim() === "") return 10_000
+  const n = Number(raw)
+  if (!Number.isFinite(n)) return 10_000
+  return n <= 0 ? 0 : Math.min(n, 60_000) // 0 = 不限时（排障）；上限 60s
+})()
+
+const PEEK_TIMED_OUT = Symbol("peek-timed-out")
+
+/** 在 `ms` 内完成 `promise`，超时返回哨兵而非 reject（调用方负责 cancel 流）。 */
+function withinMs(promise, ms) {
+  if (!(ms > 0)) return promise
+  let timer
+  const gate = new Promise((resolve) => {
+    // ⚠ 绝不能 unref()：被计时的那个 promise 常常不持有任何 event-loop handle
+    //   （`reader.read()` 挂在一个永不 settle 的流上就是如此）。unref 之后事件循环
+    //   没有别的 handle 会立刻排空 —— 在宿主里是「超时看门狗永不触发」，
+    //   在 node --test 里是 `cancelledByParent: Promise resolution is still pending
+    //   but the event loop has already resolved`（KNOWN_ISSUES 陷阱 #9 同族）。
+    //   这里的 timer 由下面的 finally 精确清理，不会把进程钉住。
+    timer = setTimeout(() => resolve(PEEK_TIMED_OUT), ms)
+  })
+  return Promise.race([promise, gate]).finally(() => clearTimeout(timer))
+}
+
 async function peekErrorText(response) {
+  let copy
   try {
-    const full = await response.clone().text()
-    return full.length > ERROR_PEEK_LIMIT ? full.slice(0, ERROR_PEEK_LIMIT) : full
+    copy = response.clone() // clone 之后再读：原 Response 仍可交回调用方
   } catch {
     return ""
   }
+
+  // 极少数运行时 clone 出来没有 body 流：退回整体读，仍限时。
+  if (!copy.body) {
+    try {
+      const text = await withinMs(copy.text(), ERROR_PEEK_IDLE_MS)
+      if (text === PEEK_TIMED_OUT) return ""
+      return text.length > ERROR_PEEK_LIMIT ? text.slice(0, ERROR_PEEK_LIMIT) : text
+    } catch {
+      return ""
+    }
+  }
+
+  return readErrorStream(copy.body.getReader())
+}
+
+/** 从 reader 直读：空闲上限 + 定量截断 + 到量 cancel。 */
+async function readErrorStream(reader) {
+  const parts = []
+  let total = 0
+  try {
+    for (;;) {
+      const step = await withinMs(reader.read(), ERROR_PEEK_IDLE_MS)
+      if (step === PEEK_TIMED_OUT) {
+        reader.cancel()?.catch?.(() => {}) // cancel 可能返回 rejected promise：必须吞掉
+        break
+      }
+      if (step.done) break
+      const chunk = step.value
+      if (!chunk?.byteLength) continue
+      parts.push(chunk)
+      total += chunk.byteLength
+      if (total >= ERROR_PEEK_LIMIT) {
+        reader.cancel()?.catch?.(() => {}) // 到量就停，不再等上游把无尽流吐完
+        break
+      }
+    }
+  } catch {
+    // 读失败 / 流已被取消：用已经拿到的部分，绝不把异常抛给分类逻辑
+  }
+
+  const take = Math.min(total, ERROR_PEEK_LIMIT)
+  const buf = new Uint8Array(take)
+  let at = 0
+  for (const part of parts) {
+    if (at >= take) break
+    const n = Math.min(part.byteLength, take - at)
+    buf.set(part.subarray(0, n), at)
+    at += n
+  }
+  return new TextDecoder().decode(buf.subarray(0, at))
 }
 
 /**
@@ -1005,3 +1126,11 @@ function sleep(ms, signal) {
 }
 
 export { businessCode, isAuthErrorCode, rewriteTooLongRefusal }
+
+/** 仅供单测：错误体限时限量读取；可传 ReadableStream 或 Response。 */
+export function _peekErrorTextForTest(responseOrStream) {
+  if (typeof responseOrStream?.getReader === "function") {
+    return readErrorStream(responseOrStream.getReader())
+  }
+  return peekErrorText(responseOrStream)
+}
