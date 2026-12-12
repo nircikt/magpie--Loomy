@@ -3,6 +3,14 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.14 — 2026-12-13
+
+按 dsh-plugin-dev §P5 / AC7 复查 0.3.13 新加的三个 tool，又抓到两处真实缺口：
+
+- **`checkin` 取消被 soft catch 吞成 `done`**：②③（新手任务/邀请码）的 `catch` 原本会把宿主 55s 中止当普通失败跳过，agent 于是以为「今天查过了」，真正还能领的奖励静默丢失。现在 `runCheckin` 接受 `signal`，每一步前后与两个 catch 里都检查 `signal.aborted`，命中即抛 `AbortError`；已入账的第一笔结果如实保留，但绝不返回 `done/claimed` 终态。
+- **`models` 没透传 `ctx.abort`**：上游目录拉取是全局 fetch，宿主超时后连接还在跑。现在用 `AbortSignal.any([ctx.abort, init.signal])` 并进出站 fetcher，并给 `fetchModelsFor` 加第三个 `fetcher` 形参传到 `liveModels`。
+- 新增 E7（取消必须抛 AbortError）/ E8（源码静态锁 AbortSignal.any + fetcher 传递），全量 325/325 绿、`check.mjs` 0 fail 0 warn。
+
 ## 0.3.13 — 2026-12-13
 
 补上唯一缺的那块功能：**tool 钩子**（`status` / `checkin` / `models`）。全量 323/323 绿、`check.mjs` 0 fail 0 warn、`check-ua.mjs` 0 fail；三个工具都在真机上跑通。

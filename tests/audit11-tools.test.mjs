@@ -108,6 +108,38 @@ test("E5 the factory declares status / checkin / models with valid JSON Schema a
   }
 })
 
+test("E7 tool.checkin rethrows cancellation instead of reporting done", async () => {
+  // AC7：如果 ②③ 的 soft catch 把 AbortError 吞了，宿主会以为今天查过了，
+  // 真正还能领的新手任务 / 邀请码就静默丢失。这里用上次签到窗口的另一种状态：
+  // 「登录态可读，但第一步就中止」——断言绝不返回任何 done/claimed 终态。
+  const previous = process.env.MAGPIE_CONFIG_DIR
+  const dir = storeDir({ loomy: { access: SESSION, accountId: "177****6242", expires: 0 } })
+  process.env.MAGPIE_CONFIG_DIR = dir
+  try {
+    const { LoomyAuthPlugin } = await import("../index.mjs?abort=1")
+    const plugin = await LoomyAuthPlugin({})
+    const controller = new AbortController()
+    controller.abort(new Error("host 55s deadline"))
+    await assert.rejects(
+      () => plugin.tool.checkin.execute({}, { abort: controller.signal }),
+      (e) => e?.name === "AbortError" || /cancel/i.test(String(e?.message)),
+    )
+  } finally {
+    if (previous === undefined) delete process.env.MAGPIE_CONFIG_DIR
+    else process.env.MAGPIE_CONFIG_DIR = previous
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("E8 tool.models merges ctx.abort into its fetcher (AbortSignal.any available)", async () => {
+  const { readFileSync } = await import("node:fs")
+  const src = readFileSync(new URL("../index.mjs", import.meta.url), "utf8")
+  const block = src.slice(src.indexOf("models: {"), src.indexOf("// ═══ ⑦ 每账号的模型目录"))
+  assert.match(block, /AbortSignal\.any/, "models 工具必须把宿主中止信号并进出站请求")
+  assert.match(block, /ctx\?\.abort/, "models 工具必须引用宿主 ctx.abort")
+  assert.match(block, /fetchModelsFor\(credential, null, fetcher\)/, "必须把 fetcher 传到 liveModels")
+})
+
 test("E6 with no credential on disk the tools fail with no_login instead of inventing numbers", async () => {
   const previous = process.env.MAGPIE_CONFIG_DIR
   const dir = storeDir({})
