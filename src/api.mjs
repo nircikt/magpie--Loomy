@@ -72,7 +72,11 @@ export async function tokenRequest(method, pathAndQuery, session, body, what, fe
 
   const url = `${INTEGRATION_BASE}${pathAndQuery}`
   assertUpstream(url) // 出站白名单：防常量/环境注入把 session 送到第三方
-  const attempts = retryDns ? [null, configuredProxy() || null] : [null]
+  // 三态（与 chat.mjs 完全一致）：undefined = 宿主决定；"" = 显式直连；其它 = 用户代理。
+  // 旧写法的第二次投递是 `[null, configuredProxy() || null]`：没配 LOOMY_PROXY 时两次
+  // 都是 null ⇒ 第二次把第一次那条必败投递原样重放（宿主死代理时重试等于没做）。
+  // 2026-12-13 第 11 轮自检修成 `""`，让重试真正换一条出站路径。
+  const attempts = retryDns ? [undefined, configuredProxy() || ""] : [undefined]
   let res
   for (let i = 0; i < attempts.length; i++) {
     const proxy = attempts[i]
@@ -81,7 +85,7 @@ export async function tokenRequest(method, pathAndQuery, session, body, what, fe
         method,
         headers,
         ...(payload === undefined ? {} : { body: payload }),
-        ...(proxy ? { proxy } : {}),
+        ...(proxy === undefined ? {} : { proxy }),
         redirect: "error", // 不吃 30x 带凭据跳转（docs/security.md §2）
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })
@@ -480,14 +484,16 @@ function pickMsgid(payload) {
 
 async function rawGet(url, headers, fetcher, retryDns = true) {
   assertUpstream(url)
-  const attempts = retryDns ? [null, configuredProxy() || null] : [null]
+  // 三态：见 tokenRequest 的注释。未配 LOOMY_PROXY 时第二次必须显式直连，
+  // 否则 `[null, null]` 是同一个死代理重放两次，DNS 兜底重试形同虚设。
+  const attempts = retryDns ? [undefined, configuredProxy() || ""] : [undefined]
   for (let i = 0; i < attempts.length; i++) {
     const proxy = attempts[i]
     try {
       const res = await fetcher(url, {
         method: "GET",
         headers,
-        ...(proxy ? { proxy } : {}),
+        ...(proxy === undefined ? {} : { proxy }),
         redirect: "error",
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })

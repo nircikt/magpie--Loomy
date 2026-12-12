@@ -3,6 +3,16 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.12 — 2026-12-13
+
+第十一轮全面自检（红队三路只读审计 + 实测探针）。全量 316/316 绿（0 fail）、`check.mjs` 0 fail 0 warn、`check-ua.mjs` 0 fail：
+
+- **死代理重试（用户可见 502/503）**：chat 与 token/ledger 两条链路的连接层重试都继承宿主的死代理（`127.0.0.1:7897` 已拒连），重试只是把同一条必败请求原样重放。现在首发把出站选择交回宿主，重试显式改用 `proxy:""`（直连）或用户配置的 `LOOMY_PROXY`。历史证据：usage.jsonl 里 118 条 `proxyconnect ... connection refused` 集中在 12-12 00:17–00:28。
+- **错误体挂住 300 秒**：429/503 的错误体旧写法是 `clone().text()` 全量读完才截断（只限长度、不限时间），发生在首字与 SSE 看门狗之外。现在 reader 直读 + 10 秒空闲上限 + 256 KiB 定量截断 + 到量 cancel（`LOOMY_ERROR_PEEK_MS` 可调，0=不限时）。
+- **流式开关 truthy 化**：`stream:"true"` / `stream:1` 过去被当成非流式，上游 JSON 完成体不折 SSE，AI SDK 报 "did not stream"。现在三种真值都进入 SSE 折叠，并自动补 `stream_options.include_usage`（用户显式值优先），流式 token 数得以回传。
+- 新增 4 组回归测试：chat 代理三态（4 例）、token/ledger 代理三态与写端点不重试（4 例）、错误体限时限量（3 例）、流式 truthy/usage（5 例）。
+- 审计结论保留：官方 0.9.39 tracing 头与 `x-session-affinity` 属于协议对齐，不因噪声 A/B 删减；慢在上游排队/路由组未选 Loomy，非插件本地开销。
+
 ## 0.3.11 — 2026-12-13
 
 - README 改为插件自身功能介绍：以核心功能表替换仓库对比表，移除安装命令里的 npm 竞品提示，突出原生接入、网络登录、协议对齐、模型目录、额度路由、稳定链路、自动邀请与凭据安全。
