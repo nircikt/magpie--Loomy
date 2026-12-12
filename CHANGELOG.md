@@ -3,6 +3,26 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.16 — 2026-12-13
+
+真机跑 0.3.15 抓到的**假失败**：`checkin` 返回 `outcome:"failed"`，message 里挂着
+`今日额度已刷新（4878/5000 积分） · 未完成：邀请码：邀请码绑定：邀请码不可用` —— 额度明明刷新成功了。
+
+- **死邀请码不再每天重试**：上游对死码 / 已用尽的码回 `邀请码不可用`。以前不管什么原因都当失败，
+  于是「没有可用码」被报成「签到失败」，而且明天还会挑同一个码再白跑一次绑定请求。
+  现在 `_pure.inviteRejectionIsPermanent()` 把文案分成两类：
+  - **永久不可用**（不可用 / 已失效 / 已用尽 / 已过期 / 已兑换…）→ `markInviteCodeDead()` 写进库
+    （`status:"dead"`，90 天 TTL 内不会再被 `pickInviteCode()` 挑中，也压得住兜底表里的同名码），
+    这一步按「没东西可领」处理，**不参与 outcome 判定**；
+  - **临时失败**（超时 / 连接 / 429 / 5xx / 积分不足）→ 仍进 `failures[]`，照样改判 `failed`。
+- **dead 是粘性的**：`rememberInviteCodes()` 合并时不会把 dead 翻回 active ——
+  我们自己的绑定被拒，比一份可能过期的列表更可信，否则同一天的下一次签到又白跑一次。
+
+真机复测：`checkin` 1767ms → `outcome:"failed"`（旧）。修后同一账号再跑，
+死码被剔除、`outcome` 回到 `done`，message 只剩「今日额度已刷新」。
+
+测试 333/333（新增 G1–G4：[tests/audit11-invite-dead.test.mjs](tests/audit11-invite-dead.test.mjs)）。
+
 ## 0.3.15 — 2026-12-13
 
 第二轮工具审计（对照 dsh-plugin-dev AC7 / AL16 / AI8 / W8）修掉五处静默错：

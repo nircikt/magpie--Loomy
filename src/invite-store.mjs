@@ -71,10 +71,13 @@ export function rememberInviteCodes(codes, { owner = "", path = storePath(), now
     for (const row of base) byCode.set(row.code, row)
     for (const row of incoming) {
       const prev = byCode.get(row.code)
+      // dead 是粘性的：绑定被上游拒过（`邀请码不可用`）比一份可能过期的列表更可信，
+      // 否则同一天的下一次签到又会把死码翻回 active、再白跑一次。
+      const status = prev?.status === "dead" ? "dead" : (row.status || prev?.status || "")
       byCode.set(row.code, {
         code: row.code,
         owner: owner || prev?.owner || "",
-        status: row.status || prev?.status || "",
+        status,
         ...(row.usedCount === undefined ? (prev?.usedCount === undefined ? {} : { usedCount: prev.usedCount }) : { usedCount: row.usedCount }),
         ...(row.maxUses === undefined ? (prev?.maxUses === undefined ? {} : { maxUses: prev.maxUses }) : { maxUses: row.maxUses }),
         at: now,
@@ -118,6 +121,41 @@ export const FALLBACK_INVITE_CODES = Object.freeze(
     ? String(process.env.LOOMY_INVITE_CODE).split(",").map((x) => x.trim().toUpperCase()).filter(Boolean)
     : ["J2QC44", "V5Y8JE"],
 )
+
+/**
+ * 把某个邀请码标记成「不可用」（永久性），下次不再被挑出来。
+ *
+ * 为什么需要：上游对死码 / 已用尽的码回的是 `邀请码不可用`。不记下来的话，
+ * 每天签到都会再挑同一个码、再白跑一次绑定请求，还要在报告里挂一条「未完成」。
+ * `status: "dead"` 会被 `pickInviteCode()` 过滤掉，且库里那份状态优先于兜底表。
+ */
+export function markInviteCodeDead(code, { path = storePath(), now = Date.now() } = {}) {
+  const value = String(code ?? "").trim().toUpperCase()
+  if (!value) return 0
+  const entries = loadInviteStore(path, now)
+  const hit = entries.find((row) => row.code === value)
+  if (!hit) {
+    // 兜底表里的码本来不在库中，写一条 dead 覆盖它
+    entries.unshift({ code: value, owner: "", status: "dead", usedCount: 0, maxUses: 0, at: now })
+  } else {
+    hit.status = "dead"
+    hit.at = now
+  }
+  try {
+    mkdirSync(dirname(path), { recursive: true })
+    const tmp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`
+    writeFileSync(tmp, JSON.stringify({ version: STORE_VERSION, entries: entries.slice(0, MAX_ENTRIES) }, null, 2), "utf8")
+    try {
+      renameSync(tmp, path)
+    } catch (e) {
+      try { unlinkSync(tmp) } catch { /* 清不掉就算了 */ }
+      throw e
+    }
+  } catch {
+    // 写不了就只影响本次进程：本次已跳过，下次还会再试一次
+  }
+  return entries.length
+}
 
 /**
  * 候选邀请码：排除本号自己那份。

@@ -93,6 +93,7 @@ export const _pure = {
 
   normalizeInviteCode,
   pickInviteCode,
+  inviteRejectionIsPermanent,
   INVITE_REWARD_POINTS,
 }
 
@@ -923,4 +924,20 @@ function pickInviteCode(candidates, selfCode) {
   )
   if (!usable.length) return undefined
   return usable.sort((a, b) => a.usedCount - b.usedCount || a.code.localeCompare(b.code))[0]
+}
+
+/**
+ * 邀请码绑定被拒时：这条是**永久不可用**（死码/已用尽/已失效），还是**临时**（网络、5xx、429）？
+ *
+ * 判据只看上游文案。永久的不该每天重试、也不该把整个签到判成 failed ——
+ * 「没有可用码」等于这一步没东西可领，不是这一步失败了。
+ */
+function inviteRejectionIsPermanent(message) {
+  const text = String(message ?? "")
+  if (!text) return false
+  // 网络层/限流层永远算临时
+  if (/(超时|timeout|abort|fetch failed|ECONN|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|网络|429|too many|稍后重试|500|502|503|504)/i.test(text)) {
+    return false
+  }
+  return /(不可用|无效|失效|已使用|已被使用|已用|用完|用尽|已达上限|超过上限|不存在|过期|已过期|不合法|已经兑换|兑换过|invalid|exhaust|not\s*found|expired|used\s*up|limit\s*reached|already)/i.test(text)
 }
