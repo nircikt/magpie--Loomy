@@ -3,6 +3,16 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.17 — 2026-12-13
+
+测试自身漏垃圾：`tests/invite-store.test.mjs` 的 `tmp()` 每次调用都 `mkdtempSync` 一个临时目录却从不删，
+跑一轮测试往 `%TEMP%` 里扔几十个空 `loomy-invite-*`。本轮审计期间实测积到 **558 个**（12-13 当天 348 个）。
+
+- `tmp()` 登记到 `made[]`，`test.after()` 统一 `rmSync`；
+- 复测：连跑一整轮 333 测试，`%TEMP%\loomy-invite-*` 计数 **前后持平**（558 → 558）。
+
+无运行时代码改动。
+
 ## 0.3.16 — 2026-12-13
 
 真机跑 0.3.15 抓到的**假失败**：`checkin` 返回 `outcome:"failed"`，message 里挂着
