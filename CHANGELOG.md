@@ -3,6 +3,10 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.3.11 — 2026-12-13
+
+- README 改为插件自身功能介绍：以核心功能表替换仓库对比表，移除安装命令里的 npm 竞品提示，突出原生接入、网络登录、协议对齐、模型目录、额度路由、稳定链路、自动邀请与凭据安全。
+
 ## 0.3.10 — 2026-12-11
 
 第十轮全面自检。修掉 9 个健壮性 bug，全量 285 绿（0 fail / 0 cancelled）、语义 15/15、check-ua 0/0、scripts/check 0 fail：
