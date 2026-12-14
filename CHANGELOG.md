@@ -3,6 +3,18 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.4.0 — 2026-12-14
+
+精简掉 agent 工具（MCP）能力，回到纯 provider 插件：
+
+- **移除 `tool` 钩子**（`status` / `checkin` / `models`，0.3.13 引入）：不再向 agent 暴露
+  `magpie-plugin-loomy_*` 工具。登录、模型目录、额度路由、签到（宿主 `auth.checkin` 钩子）全部保留，行为不变。
+- 删除只给 tool 用的 `src/store.mjs`（plugin-auth.json 只读访问层）与 `toolCredential`；
+  `runCheckin` 去掉只为 tool 存在的 `persist` / `signal` 参数，签到仍走宿主账号作用域写回。
+- 签到语义不变：部分失败仍报 `failed`（AL16）、死邀请码仍剔除（0.3.16）。
+- 测试：删 `audit11-tools.test.mjs`，`audit11-checkin-partial` 只留 AL16 断言；
+  `mount.test.mjs` 新增「`plugin.tool` 必须为 undefined」回归锁。
+
 ## 0.3.17 — 2026-12-13
 
 测试自身漏垃圾：`tests/invite-store.test.mjs` 的 `tmp()` 每次调用都 `mkdtempSync` 一个临时目录却从不删，
