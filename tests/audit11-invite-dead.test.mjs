@@ -69,7 +69,8 @@ test("G3 dead status is sticky against a later refresh saying active", () => {
 
 test("G4 checkin no longer reports failed for a permanently-unusable invite code", () => {
   const src = readFileSync(new URL("../index.mjs", import.meta.url), "utf8")
-  const body = src.slice(src.indexOf("const runCheckin = async"), src.indexOf("const toolCredential ="))
+  const start = src.indexOf("const runCheckin = async")
+  const body = src.slice(start, src.indexOf("\n  return {", start))
   const branch = body.slice(body.indexOf("inviteRejectionIsPermanent"), body.indexOf("failures.push(`邀请码"))
   assert.ok(branch.length > 0, "必须有「永久不可用」分支，且在 failures.push 之前")
   assert.match(branch, /markInviteCodeDead\(picked\)/, "永久不可用要把码记进库，避免每天重试")

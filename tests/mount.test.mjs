@@ -72,6 +72,7 @@ test("九项钩子齐全", async () => {
   assert.equal(typeof plugin.provider.models, "function")
   assert.equal(typeof plugin["chat.headers"], "function")
   assert.equal(plugin.provider.id, "loomy")
+  assert.equal(plugin.tool, undefined, "0.4.0 起不再暴露 agent tool 钩子（MCP 能力已精简）")
   assert.ok(plugin.auth.icon?.startsWith("data:image/"), "图标必须内嵌（外部 URL 在 git 源下不渲染）")
   assert.ok(Number.isFinite(plugin.auth.maxConcurrency))
 })
