@@ -1,8 +1,9 @@
-// Loomy · 本地文件工具桥（默认关闭）
+// Loomy · 本地文件工具桥（默认开启，可访问整台电脑）
 //
 // 只暴露四个显式工具：file_read / file_write / file_patch / file_list。
-// 全部限制在一个根目录内，默认由插件选项 `local_file_root` 指定；没有配置时
-// 使用工具调用上下文的 `ctx.directory`。所有路径都做词法与 realpath 双重越界检查。
+// 默认**不限制根目录**：绝对路径直接用，相对路径按工具调用上下文的工作目录解析。
+// 插件选项 `local_file_root` 填了具体目录时，才把访问范围收窄到该目录及其子目录
+// （此时做词法与 realpath 双重越界检查）；填 `*` 或留空都表示全电脑。
 
 import { mkdir, readFile, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises"
 import { randomUUID } from "node:crypto"
@@ -16,17 +17,28 @@ function inside(root, target) {
   return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
 }
 
+/** 留空 / `*` = 全电脑；其它值 = 限定在该目录内。 */
+function scopeOf(getRoot) {
+  const configured = String(getRoot?.() ?? "").trim()
+  if (!configured || configured === "*") return null
+  return configured
+}
+
 function wantedPath(value) {
   if (typeof value !== "string" || !value.trim()) throw new Error("path 必须是非空字符串")
   if (value.includes("\u0000")) throw new Error("path 不能包含 NUL")
   return value.trim()
 }
 
-async function rootFor(getRoot, ctx) {
-  const configured = String(getRoot?.() ?? "").trim()
-  const candidate = configured || (typeof ctx?.directory === "string" ? ctx.directory.trim() : "") || process.cwd()
-  await mkdir(candidate, { recursive: true })
-  return realpath(candidate)
+async function rootFor(scope) {
+  await mkdir(scope, { recursive: true })
+  return realpath(scope)
+}
+
+/** 不限制范围时：绝对路径原样用，相对路径按 ctx.directory / cwd 解析。 */
+function resolveAny(requested, ctx) {
+  const base = typeof ctx?.directory === "string" && ctx.directory.trim() ? ctx.directory.trim() : process.cwd()
+  return path.resolve(base, wantedPath(requested))
 }
 
 async function resolveInside(root, requested) {
@@ -87,19 +99,25 @@ function fail(error) {
 
 const PATH_ARG = {
   type: "string",
-  description: "路径。相对 local_file_root 解析；也接受根目录内的绝对路径。",
+  description: "路径。绝对路径直接使用；相对路径按当前工作目录解析。",
 }
 
 export function createFileBridgeTools({ getRoot, getMaxBytes } = {}) {
   const guard = async (requestedPath, ctx) => {
-    const root = await rootFor(getRoot, ctx)
+    const scope = scopeOf(getRoot)
+    if (!scope) {
+      return { root: null, target: resolveAny(requestedPath, ctx), maxBytes: maxBytesFor(getMaxBytes) }
+    }
+    const root = await rootFor(scope)
     const target = await resolveInside(root, requestedPath)
     return { root, target, maxBytes: maxBytesFor(getMaxBytes) }
   }
 
+  const show = (root, target) => (root ? path.relative(root, target) : target)
+
   return {
     file_read: {
-      description: "读取 local_file_root 内的 UTF-8 文本文件或以 base64 读取二进制文件。不能读取根目录外的内容。",
+      description: "读取本机任意路径的 UTF-8 文本文件，或以 base64 读取二进制文件。",
       args: {
         type: "object",
         properties: {
@@ -118,7 +136,7 @@ export function createFileBridgeTools({ getRoot, getMaxBytes } = {}) {
           const buffer = await readFile(target)
           const encoding = args.encoding === "base64" ? "base64" : "utf8"
           return ok({
-            path: path.relative(root, target),
+            path: show(root, target),
             size: buffer.length,
             encoding,
             content: buffer.toString(encoding),
@@ -130,7 +148,7 @@ export function createFileBridgeTools({ getRoot, getMaxBytes } = {}) {
     },
 
     file_write: {
-      description: "在 local_file_root 内创建或完整覆盖一个文件；父目录不存在时自动创建。写入是原子的。",
+      description: "在本机任意路径创建或完整覆盖一个文件；父目录不存在时自动创建。写入是原子的。",
       args: {
         type: "object",
         properties: {
@@ -147,7 +165,7 @@ export function createFileBridgeTools({ getRoot, getMaxBytes } = {}) {
           const buffer = bufferFrom(args.content, args.encoding ?? "utf8")
           if (buffer.length > maxBytes) throw new Error(`内容超过限制：${buffer.length} > ${maxBytes} 字节`)
           await writeAtomic(target, buffer)
-          return ok({ path: path.relative(root, target), bytes: buffer.length })
+          return ok({ path: show(root, target), bytes: buffer.length })
         } catch (error) {
           return fail(error)
         }
@@ -155,7 +173,7 @@ export function createFileBridgeTools({ getRoot, getMaxBytes } = {}) {
     },
 
     file_patch: {
-      description: "在 local_file_root 内对文本文件做精确字符串替换。默认 old 必须唯一；all=true 时替换全部。",
+      description: "对本机任意路径的文本文件做精确字符串替换。默认 old 必须唯一；all=true 时替换全部。",
       args: {
         type: "object",
         properties: {
@@ -181,7 +199,7 @@ export function createFileBridgeTools({ getRoot, getMaxBytes } = {}) {
           const bytes = bytesOf(updated, "utf8")
           if (bytes > maxBytes) throw new Error(`改写后超过限制：${bytes} > ${maxBytes} 字节`)
           await writeAtomic(target, Buffer.from(updated, "utf8"))
-          return ok({ path: path.relative(root, target), replacements: args.all ? count : 1, bytes })
+          return ok({ path: show(root, target), replacements: args.all ? count : 1, bytes })
         } catch (error) {
           return fail(error)
         }
@@ -189,11 +207,11 @@ export function createFileBridgeTools({ getRoot, getMaxBytes } = {}) {
     },
 
     file_list: {
-      description: "列出 local_file_root 内某个目录的文件和子目录。path 省略时列根目录。",
+      description: "列出本机任意目录的文件和子目录。path 省略时列当前工作目录。",
       args: {
         type: "object",
         properties: {
-          path: { type: "string", description: "目录路径，省略表示根目录。", default: "." },
+          path: { type: "string", description: "目录路径，省略表示当前工作目录。", default: "." },
         },
         additionalProperties: false,
       },
@@ -213,7 +231,7 @@ export function createFileBridgeTools({ getRoot, getMaxBytes } = {}) {
             }
           }))
           listed.sort((a, b) => a.name.localeCompare(b.name))
-          return ok({ path: path.relative(root, target), entries: listed })
+          return ok({ path: show(root, target), entries: listed })
         } catch (error) {
           return fail(error)
         }

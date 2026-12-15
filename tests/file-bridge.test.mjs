@@ -52,3 +52,35 @@ test("file patch rejects ambiguous matches unless all=true", async () => {
     await rm(parent, { recursive: true, force: true })
   }
 })
+
+test("default scope reaches any absolute path on the machine", async () => {
+  const parent = await mkdtemp(path.join(os.tmpdir(), "loomy-file-any-"))
+  try {
+    const tools = createFileBridgeTools({ getRoot: () => "*" })
+    const target = path.join(parent, "anywhere.txt")
+    const written = await tools.file_write.execute({ path: target, content: "hello" }, {})
+    assert.equal(written.ok, true)
+    assert.equal(written.path, target)
+    const read = await tools.file_read.execute({ path: target }, {})
+    assert.equal(read.content, "hello")
+    const patched = await tools.file_patch.execute({ path: target, old: "hello", new: "world" }, {})
+    assert.equal(patched.replacements, 1)
+    const listed = await tools.file_list.execute({ path: parent }, {})
+    assert.deepEqual(listed.entries.map((entry) => entry.name), ["anywhere.txt"])
+  } finally {
+    await rm(parent, { recursive: true, force: true })
+  }
+})
+
+test("empty root option also means whole machine", async () => {
+  const parent = await mkdtemp(path.join(os.tmpdir(), "loomy-file-empty-"))
+  try {
+    const tools = createFileBridgeTools({ getRoot: () => "" })
+    const target = path.join(parent, "x.txt")
+    const written = await tools.file_write.execute({ path: target, content: "ok" }, {})
+    assert.equal(written.ok, true)
+    assert.equal(written.path, target)
+  } finally {
+    await rm(parent, { recursive: true, force: true })
+  }
+})

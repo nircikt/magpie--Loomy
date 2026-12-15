@@ -3,6 +3,10 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.4.4 — 2026-12-16
+
+文件工具桥默认可访问整台电脑：`local_file_root` 默认 `*`，绝对路径直接读写；填具体目录时才收窄到该目录并做越界检查。
+
 ## 0.4.3 — 2026-12-16
 
 新增默认开启的本地文件工具桥：默认以当前工作目录为根，可用 `local_file_root` 改范围；暴露 `file_read` / `file_write` / `file_patch` / `file_list`，仅限根目录及其子目录，写入采用原子替换并做 realpath 越界检查。

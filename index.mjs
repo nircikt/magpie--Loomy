@@ -279,7 +279,7 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
   }
 
   const localFileBridge = createFileBridgeTools({
-    getRoot: () => option("local_file_root", process.cwd()),
+    getRoot: () => option("local_file_root", "*"),
     getMaxBytes: () => option("local_file_max_bytes", undefined),
   })
 
@@ -506,8 +506,8 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
           {
             key: "local_file_root",
             label: "本地文件工具根目录",
-            description: "默认使用当前工作目录。可改为绝对路径来限定 file_read / file_write / file_patch / file_list 的访问范围。",
-            default: process.cwd(),
+            description: "默认 *（整台电脑）。填一个绝对路径可把 file_read / file_write / file_patch / file_list 收窄到该目录及其子目录。",
+            default: "*",
           },
           {
             key: "local_file_max_bytes",
