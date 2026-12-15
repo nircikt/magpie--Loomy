@@ -3,6 +3,10 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.4.3 — 2026-12-16
+
+新增默认开启的本地文件工具桥：默认以当前工作目录为根，可用 `local_file_root` 改范围；暴露 `file_read` / `file_write` / `file_patch` / `file_list`，仅限根目录及其子目录，写入采用原子替换并做 realpath 越界检查。
+
 ## 0.4.2 — 2026-12-16
 
 恢复 agent 可调用的只读工具 `loomy_status` / `loomy_checkin` / `loomy_models`，只查看 Loomy 账号状态，不读写用户文件；`body_dedupe` 默认关闭，且不再折叠跨轮重复消息，避免历史上下文被删。

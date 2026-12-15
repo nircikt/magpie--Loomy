@@ -75,6 +75,7 @@ import { chatFetch } from "./src/chat.mjs"
 import { inviteCandidates, markInviteCodeDead, ownerTag, rememberInviteCodes } from "./src/invite-store.mjs"
 import { createTeamModeController } from "./src/team-mode.mjs"
 import { pickCredential, readAuthFile } from "./src/store.mjs"
+import { createFileBridgeTools } from "./src/file-bridge.mjs"
 
 const API_URL = `${INTEGRATION_BASE}/api/v1`
 
@@ -267,6 +268,20 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
       log(`额头上限写回失败（不影响功能，只是下次多一次推导）：${e?.message ?? e}`, "warn")
     }
   }
+
+  const option = (key, fallback) => {
+    try {
+      const value = magpie?.option?.(PROVIDER, key)
+      return value === undefined || value === null ? fallback : value
+    } catch {
+      return fallback
+    }
+  }
+
+  const localFileBridge = createFileBridgeTools({
+    getRoot: () => option("local_file_root", process.cwd()),
+    getMaxBytes: () => option("local_file_max_bytes", undefined),
+  })
 
   // 目录拉取（models() 的真身）：团队身份同步 + liveModels + 失败兜底/短 TTL。
   // 抽成闭包函数而非对象方法，避免依赖 `this`（宿主可能解构调用 models）。
@@ -487,6 +502,18 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
             label: "请求体无损去重",
             description: "默认关闭。开启后只折叠逐字节相同的重复消息；多轮对话里重复提问是正常上下文，误删会让模型读不懂上下文，所以只在明确需要省积分时开启。",
             default: false,
+          },
+          {
+            key: "local_file_root",
+            label: "本地文件工具根目录",
+            description: "默认使用当前工作目录。可改为绝对路径来限定 file_read / file_write / file_patch / file_list 的访问范围。",
+            default: process.cwd(),
+          },
+          {
+            key: "local_file_max_bytes",
+            label: "本地文件工具大小上限（字节）",
+            description: "单次读取或写入的最大字节数，默认 1048576，硬上限 8388608。",
+            default: 1048576,
           },
         ]
       },
@@ -799,6 +826,8 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
           }
         },
       },
+
+      ...localFileBridge,
     },
 
     // ═══ ⑦ 每账号的模型目录 ═══════════════════════════════════════

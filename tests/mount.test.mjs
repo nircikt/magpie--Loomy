@@ -73,9 +73,21 @@ test("九项钩子齐全", async () => {
   assert.equal(typeof plugin["chat.headers"], "function")
   assert.equal(plugin.provider.id, "loomy")
   assert.ok(plugin.tool && typeof plugin.tool === "object", "0.4.2 起恢复只读 agent tool 钩子")
-  assert.deepEqual(Object.keys(plugin.tool).sort(), ["checkin", "models", "status"])
+  assert.deepEqual(Object.keys(plugin.tool).sort(), ["checkin", "file_list", "file_patch", "file_read", "file_write", "models", "status"])
   assert.ok(plugin.auth.icon?.startsWith("data:image/"), "图标必须内嵌（外部 URL 在 git 源下不渲染）")
   assert.ok(Number.isFinite(plugin.auth.maxConcurrency))
+})
+
+test("local file tools are enabled by default and can be scoped by local_file_root", async () => {
+  const on = await LoomyAuthPlugin({ client: {}, magpie: { option: () => "" } })
+  const names = Object.keys(on.tool).sort()
+  assert.deepEqual(names, ["checkin", "file_list", "file_patch", "file_read", "file_write", "models", "status"])
+
+  const scoped = await LoomyAuthPlugin({
+    client: {},
+    magpie: { option: (_provider, key) => key === "local_file_root" ? process.cwd() : undefined },
+  })
+  assert.deepEqual(Object.keys(scoped.tool).sort(), names)
 })
 
 test("两种纯网络登录方式都在（不再读本机客户端），且 authorize() 立刻返回", async () => {

@@ -1,6 +1,6 @@
 # magpie--Loomy
 
-Fork of the native Loomy provider plugin for magpie. Provider id stays `loomy`. Network-only sign-in, live model catalog, credit routing, rate-limit handling and credential hardening remain unchanged. No MCP tools.
+Fork of the native Loomy provider plugin for magpie. Provider id stays `loomy`. Network-only sign-in, live model catalog, credit routing, rate-limit handling and credential hardening remain unchanged.
 
 Install:
 
@@ -13,4 +13,4 @@ Verify with: `magpie plugin list`, `magpie providers`, `magpie provider test loo
 
 Development: `npm test && npm run check && npm run check:ua`
 
-Provider options: `body_dedupe` (duplicate-message removal, default off — keep full context). Read-only agent tools: `loomy_status`, `loomy_checkin`, `loomy_models`; they inspect only Loomy account state and never read or modify local files. `LOOMY_PROXY` is an optional fallback for intermittent host DNS failures. Sign-in uses SMS or a pasted session; no official desktop client is required. See `docs/internals.md` and `docs/security.md` for protocol and security details.
+Provider options: `body_dedupe` (duplicate-message removal, default off — keep full context), `local_file_root` (defaults to the current working directory), `local_file_max_bytes` (default 1048576, hard cap 8388608). Agent tools: `loomy_status`, `loomy_checkin`, `loomy_models`, `loomy_file_read`, `loomy_file_write`, `loomy_file_patch`, `loomy_file_list`. File tools are enabled by default and confined to the configured root with lexical and realpath checks. `LOOMY_PROXY` is an optional fallback for intermittent host DNS failures. Sign-in uses SMS or a pasted session; no official desktop client is required. See `docs/internals.md` and `docs/security.md` for protocol and security details.
