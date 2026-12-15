@@ -3,6 +3,10 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.4.6 — 2026-12-16
+
+新增 GitHub 工具桥：`github_read`（读仓库文件）、`github_write`（单文件提交推送）、`github_push`（本地多文件一次性提交推送）。鉴权用本机 `gh auth login`，全部走 REST API，不依赖 git 直连。
+
 ## 0.4.5 — 2026-12-16
 
 新增 `open_url`（默认浏览器打开 http/https 网址）与 `shell_exec`（本机执行命令，PowerShell/sh，60 秒超时、输出上限 256 KiB、支持取消）。

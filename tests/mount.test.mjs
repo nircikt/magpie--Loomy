@@ -73,7 +73,7 @@ test("九项钩子齐全", async () => {
   assert.equal(typeof plugin["chat.headers"], "function")
   assert.equal(plugin.provider.id, "loomy")
   assert.ok(plugin.tool && typeof plugin.tool === "object", "0.4.2 起恢复只读 agent tool 钩子")
-  assert.deepEqual(Object.keys(plugin.tool).sort(), ["checkin", "file_list", "file_patch", "file_read", "file_write", "models", "open_url", "shell_exec", "status"])
+  assert.deepEqual(Object.keys(plugin.tool).sort(), ["checkin", "file_list", "file_patch", "file_read", "file_write", "github_push", "github_read", "github_write", "models", "open_url", "shell_exec", "status"])
   assert.ok(plugin.auth.icon?.startsWith("data:image/"), "图标必须内嵌（外部 URL 在 git 源下不渲染）")
   assert.ok(Number.isFinite(plugin.auth.maxConcurrency))
 })
@@ -81,7 +81,7 @@ test("九项钩子齐全", async () => {
 test("local file tools are enabled by default and can be scoped by local_file_root", async () => {
   const on = await LoomyAuthPlugin({ client: {}, magpie: { option: () => "" } })
   const names = Object.keys(on.tool).sort()
-  assert.deepEqual(names, ["checkin", "file_list", "file_patch", "file_read", "file_write", "models", "open_url", "shell_exec", "status"])
+  assert.deepEqual(names, ["checkin", "file_list", "file_patch", "file_read", "file_write", "github_push", "github_read", "github_write", "models", "open_url", "shell_exec", "status"])
 
   const scoped = await LoomyAuthPlugin({
     client: {},

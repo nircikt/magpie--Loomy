@@ -76,6 +76,7 @@ import { inviteCandidates, markInviteCodeDead, ownerTag, rememberInviteCodes } f
 import { createTeamModeController } from "./src/team-mode.mjs"
 import { pickCredential, readAuthFile } from "./src/store.mjs"
 import { createFileBridgeTools } from "./src/file-bridge.mjs"
+import { createGithubBridgeTools } from "./src/github-bridge.mjs"
 
 const API_URL = `${INTEGRATION_BASE}/api/v1`
 
@@ -282,6 +283,8 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
     getRoot: () => option("local_file_root", "*"),
     getMaxBytes: () => option("local_file_max_bytes", undefined),
   })
+
+  const githubBridge = createGithubBridgeTools()
 
   // 目录拉取（models() 的真身）：团队身份同步 + liveModels + 失败兜底/短 TTL。
   // 抽成闭包函数而非对象方法，避免依赖 `this`（宿主可能解构调用 models）。
@@ -828,6 +831,7 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
       },
 
       ...localFileBridge,
+      ...githubBridge,
     },
 
     // ═══ ⑦ 每账号的模型目录 ═══════════════════════════════════════
