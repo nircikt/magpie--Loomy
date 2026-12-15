@@ -3,6 +3,10 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.4.1 — 2026-12-16
+
+将 README 改成简洁版：保留安装、验证、开发与少量选项，协议、安全和排障细节继续放在 `docs/`。
+
 ## 0.4.0 — 2026-12-14
 
 精简掉 agent 工具（MCP）能力，回到纯 provider 插件：
