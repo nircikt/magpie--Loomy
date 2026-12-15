@@ -3,6 +3,10 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.4.5 — 2026-12-16
+
+新增 `open_url`（默认浏览器打开 http/https 网址）与 `shell_exec`（本机执行命令，PowerShell/sh，60 秒超时、输出上限 256 KiB、支持取消）。
+
 ## 0.4.4 — 2026-12-16
 
 文件工具桥默认可访问整台电脑：`local_file_root` 默认 `*`，绝对路径直接读写；填具体目录时才收窄到该目录并做越界检查。

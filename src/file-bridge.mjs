@@ -7,6 +7,8 @@
 
 import { mkdir, readFile, readdir, realpath, rename, stat, unlink, writeFile } from "node:fs/promises"
 import { randomUUID } from "node:crypto"
+import { spawn } from "node:child_process"
+import os from "node:os"
 import path from "node:path"
 
 const DEFAULT_MAX_BYTES = 1024 * 1024
@@ -95,6 +97,61 @@ function ok(value) {
 
 function fail(error) {
   return { ok: false, error: String(error?.message ?? error) }
+}
+
+/** 用系统默认浏览器打开网址（Windows start / macOS open / Linux xdg-open）。 */
+function openInBrowser(url) {
+  const platform = process.platform
+  if (platform === "win32") {
+    return spawn("cmd.exe", ["/c", "start", "", url], { detached: true, stdio: "ignore", windowsHide: true })
+  }
+  if (platform === "darwin") {
+    return spawn("open", [url], { detached: true, stdio: "ignore" })
+  }
+  return spawn("xdg-open", [url], { detached: true, stdio: "ignore" })
+}
+
+const SHELL_TIMEOUT_MS = 60_000
+const SHELL_OUTPUT_LIMIT = 256 * 1024
+
+/** 在本机执行一条命令，带超时与输出上限；ctx.abort 可取消。 */
+function runShell(command, cwd, signal) {
+  return new Promise((resolve) => {
+    const isWin = process.platform === "win32"
+    const child = isWin
+      ? spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { cwd, windowsHide: true })
+      : spawn("/bin/sh", ["-c", command], { cwd })
+    let stdout = ""
+    let stderr = ""
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener?.("abort", onAbort)
+      resolve(value)
+    }
+    const timer = setTimeout(() => {
+      child.kill()
+      finish({ ok: false, error: `命令超时（${SHELL_TIMEOUT_MS / 1000}s）`, stdout: stdout.slice(0, SHELL_OUTPUT_LIMIT), stderr: stderr.slice(0, SHELL_OUTPUT_LIMIT) })
+    }, SHELL_TIMEOUT_MS)
+    const onAbort = () => {
+      child.kill()
+      finish({ ok: false, error: "已取消", stdout: stdout.slice(0, SHELL_OUTPUT_LIMIT), stderr: stderr.slice(0, SHELL_OUTPUT_LIMIT) })
+    }
+    if (signal?.aborted) { onAbort(); return }
+    signal?.addEventListener?.("abort", onAbort, { once: true })
+    child.stdout.on("data", (chunk) => { if (stdout.length < SHELL_OUTPUT_LIMIT) stdout += chunk.toString() })
+    child.stderr.on("data", (chunk) => { if (stderr.length < SHELL_OUTPUT_LIMIT) stderr += chunk.toString() })
+    child.on("error", (error) => finish({ ok: false, error: String(error?.message ?? error) }))
+    child.on("close", (code) => finish({
+      ok: code === 0,
+      exitCode: code,
+      stdout: stdout.slice(0, SHELL_OUTPUT_LIMIT),
+      stderr: stderr.slice(0, SHELL_OUTPUT_LIMIT),
+      ...(code !== 0 ? { error: `退出码 ${code}` } : {}),
+    }))
+  })
 }
 
 const PATH_ARG = {
@@ -237,7 +294,65 @@ export function createFileBridgeTools({ getRoot, getMaxBytes } = {}) {
         }
       },
     },
+
+    open_url: {
+      description: "用本机默认浏览器打开一个 http/https 网址。",
+      args: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "要打开的网址，必须是 http:// 或 https:// 开头。" },
+        },
+        required: ["url"],
+        additionalProperties: false,
+      },
+      async execute(args = {}) {
+        try {
+          const raw = String(args.url ?? "").trim()
+          let parsed
+          try {
+            parsed = new URL(raw)
+          } catch {
+            throw new Error("url 不是合法网址")
+          }
+          if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+            throw new Error("只允许 http/https 网址")
+          }
+          const child = openInBrowser(parsed.href)
+          child.unref()
+          return ok({ url: parsed.href })
+        } catch (error) {
+          return fail(error)
+        }
+      },
+    },
+
+    shell_exec: {
+      description: "在本机执行一条命令（Windows 用 PowerShell，其它平台用 sh），返回 stdout/stderr 与退出码。默认工作目录为当前目录，可用 cwd 指定。60 秒超时。",
+      args: {
+        type: "object",
+        properties: {
+          command: { type: "string", description: "要执行的命令。" },
+          cwd: { type: "string", description: "可选：工作目录（绝对路径）。" },
+        },
+        required: ["command"],
+        additionalProperties: false,
+      },
+      async execute(args = {}, ctx = {}) {
+        try {
+          const command = String(args.command ?? "").trim()
+          if (!command) throw new Error("command 不能为空")
+          const cwd = typeof args.cwd === "string" && args.cwd.trim()
+            ? path.resolve(args.cwd.trim())
+            : (typeof ctx?.directory === "string" && ctx.directory.trim() ? ctx.directory.trim() : process.cwd())
+          const info = await stat(cwd).catch(() => null)
+          if (!info?.isDirectory()) throw new Error(`cwd 不是目录：${cwd}`)
+          return await runShell(command, cwd, ctx?.abort)
+        } catch (error) {
+          return fail(error)
+        }
+      },
+    },
   }
 }
 
-export const _internal = { DEFAULT_MAX_BYTES, HARD_MAX_BYTES, inside }
+export const _internal = { DEFAULT_MAX_BYTES, HARD_MAX_BYTES, inside, SHELL_TIMEOUT_MS }

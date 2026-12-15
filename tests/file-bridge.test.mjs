@@ -84,3 +84,28 @@ test("empty root option also means whole machine", async () => {
     await rm(parent, { recursive: true, force: true })
   }
 })
+
+test("open_url rejects non-http schemes and malformed urls", async () => {
+  const tools = createFileBridgeTools({ getRoot: () => "*" })
+  const bad1 = await tools.open_url.execute({ url: "file:///C:/Windows/win.ini" }, {})
+  assert.equal(bad1.ok, false)
+  const bad2 = await tools.open_url.execute({ url: "not a url" }, {})
+  assert.equal(bad2.ok, false)
+  const bad3 = await tools.open_url.execute({ url: "javascript:alert(1)" }, {})
+  assert.equal(bad3.ok, false)
+})
+
+test("shell_exec runs a command and reports stdout and exit code", async () => {
+  const tools = createFileBridgeTools({ getRoot: () => "*" })
+  const result = await tools.shell_exec.execute({ command: "echo loomy-shell-ok" }, {})
+  assert.equal(result.ok, true)
+  assert.equal(result.exitCode, 0)
+  assert.match(result.stdout, /loomy-shell-ok/)
+})
+
+test("shell_exec reports failure exit codes without throwing", async () => {
+  const tools = createFileBridgeTools({ getRoot: () => "*" })
+  const result = await tools.shell_exec.execute({ command: "exit 3" }, {})
+  assert.equal(result.ok, false)
+  assert.equal(result.exitCode, 3)
+})
