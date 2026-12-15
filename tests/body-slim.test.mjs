@@ -26,14 +26,14 @@ test("② 多份相同 system 只留一份", () => {
   assert.equal(out[0].content, "你是助手")
 })
 
-test("③ 整体重复（前半==后半）砍半", () => {
+test("③ 整体重复（前半==后半）保留完整上下文，不砍半", () => {
   const m = [
     { role: "user", content: "Q1" },
     { role: "assistant", content: "A1" },
     { role: "user", content: "Q1" },
     { role: "assistant", content: "A1" },
   ]
-  assert.equal(dedupeMessages(m).length, 2)
+  assert.equal(dedupeMessages(m), m)
 })
 
 test("不重复时返回原数组（引用相等）", () => {
@@ -130,4 +130,19 @@ test("默认阈值 1024：2KB 重复请求处理，500B 快路径跳过", () => 
   })
   assert.ok(small.length < 1024)
   assert.equal(slimChatBody(small), null)
+})
+
+test("多轮合法历史里重复提问不得被全局折叠", () => {
+  const pad = "上下文".repeat(500)
+  const body = JSON.stringify({
+    model: "loomy/GLM-5.3-Flash",
+    messages: [
+      { role: "system", content: pad },
+      { role: "user", content: "同样的续写请求" },
+      { role: "assistant", content: "第一次回答" },
+      { role: "user", content: "同样的续写请求" },
+      { role: "assistant", content: "第二次回答" },
+    ],
+  })
+  assert.equal(slimChatBody(body), null, "相同问题出现在不同轮次是正常上下文，不能删")
 })

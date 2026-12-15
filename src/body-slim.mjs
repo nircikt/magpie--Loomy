@@ -75,23 +75,6 @@ export function dedupeMessages(messages) {
     prevKey = key
   }
 
-  // ③ 整段重复：数组恰好前半 == 后半 → 留前半
-  //    含工具状态时一律不砍半：tool_call_id 唯一，两段相同的工具链不是重复粘贴。
-  if (out.length >= 4 && out.length % 2 === 0 && !out.some(hasToolState)) {
-    const half = out.length / 2
-    let duplicated = true
-    for (let i = 0; i < half; i++) {
-      if (messageKey(out[i]) !== messageKey(out[i + half])) {
-        duplicated = false
-        break
-      }
-    }
-    if (duplicated) {
-      out.length = half
-      changed = true
-    }
-  }
-
   return changed ? out : messages
 }
 

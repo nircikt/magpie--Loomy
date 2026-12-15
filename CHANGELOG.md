@@ -3,6 +3,10 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.4.2 — 2026-12-16
+
+恢复 agent 可调用的只读工具 `loomy_status` / `loomy_checkin` / `loomy_models`，只查看 Loomy 账号状态，不读写用户文件；`body_dedupe` 默认关闭，且不再折叠跨轮重复消息，避免历史上下文被删。
+
 ## 0.4.1 — 2026-12-16
 
 将 README 改成简洁版：保留安装、验证、开发与少量选项，协议、安全和排障细节继续放在 `docs/`。

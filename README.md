@@ -13,4 +13,4 @@ Verify with: `magpie plugin list`, `magpie providers`, `magpie provider test loo
 
 Development: `npm test && npm run check && npm run check:ua`
 
-Provider options: `body_dedupe` (lossless duplicate-message removal, default on). `LOOMY_PROXY` is an optional fallback for intermittent host DNS failures. Sign-in uses SMS or a pasted session; no official desktop client is required. See `docs/internals.md` and `docs/security.md` for protocol and security details.
+Provider options: `body_dedupe` (duplicate-message removal, default off — keep full context). Read-only agent tools: `loomy_status`, `loomy_checkin`, `loomy_models`; they inspect only Loomy account state and never read or modify local files. `LOOMY_PROXY` is an optional fallback for intermittent host DNS failures. Sign-in uses SMS or a pasted session; no official desktop client is required. See `docs/internals.md` and `docs/security.md` for protocol and security details.
