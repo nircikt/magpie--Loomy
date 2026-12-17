@@ -210,7 +210,7 @@ test("不同登录态的团队余额缓存互不串号", async () => {
   assert.equal(second.calls.length, 2)
 })
 
-test("usage 缓存 miss 时复用团队身份短缓存，不重复打 identity", async () => {
+test("usage 缓存 miss 时重新读取身份，避免沿用旧团队状态", async () => {
   clearUsageCache()
   const { fetcher, calls } = stub()
   const cred = credential()
@@ -218,7 +218,7 @@ test("usage 缓存 miss 时复用团队身份短缓存，不重复打 identity",
   clearUsageCache()
   const value = await readUsage(cred, { now: NOW + 1000, fetcher })
   assert.equal(value.plan, "团队 · 示例团队")
-  assert.equal(calls.filter((c) => c.path === "/api/v1/user/identity").length, 1, "身份短缓存生效")
+  assert.equal(calls.filter((c) => c.path === "/api/v1/user/identity").length, 2, "usage 缓存失效后身份也要重读")
 })
 
 test("身份/团队余额查询的过期信封原样标记 expired，不掩盖成个人模式", async () => {

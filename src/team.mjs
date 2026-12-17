@@ -1,7 +1,7 @@
 // 团队积分：共享余额和当前成员的每日限额是两项独立约束。
 // 个人钱包即使有分，也不能当作当前团队的可用额度。
 
-import { fetchTeamIdentity, fetchTeamBalances } from "./api.mjs"
+import { fetchTeamBalances, fetchTeamContext } from "./api.mjs"
 import { _pure } from "./pure.mjs"
 
 const { beijingCycleDate, beijingResetAt } = _pure
@@ -18,8 +18,19 @@ function dailyTextWindow(display) {
 }
 
 /** 返回 null 才表示服务端当前处于个人模式；查询失败交给 usage 如实报错。 */
-export async function readTeamUsage(credential, now, fetcher) {
-  const identity = await fetchTeamIdentity(credential.session, fetcher)
+export async function readTeamUsage(credential, now, fetcher, observeTeam = undefined) {
+  const rawIdentity = await fetchTeamContext(credential.session, fetcher)
+  const identity = typeof rawIdentity?.currentTeamId === "string" && rawIdentity.currentTeamId.trim()
+    ? {
+        id: rawIdentity.currentTeamId.trim(),
+        name: typeof (Array.isArray(rawIdentity.teams)
+          ? rawIdentity.teams.find(t => t?.teamId === rawIdentity.currentTeamId.trim())
+          : undefined)?.name === "string"
+          ? rawIdentity.teams.find(t => t?.teamId === rawIdentity.currentTeamId.trim()).name.trim()
+          : "",
+      }
+    : null
+  observeTeam?.(credential, rawIdentity)
   if (!identity) return null
   const data = await fetchTeamBalances(credential.session, fetcher)
   // 两次 GET 之间用户可能在客户端切了团队，不把另一团队的余额贴到旧名字上。
