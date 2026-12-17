@@ -1,6 +1,6 @@
 // 布尔值仅是宿主的存储形式；用户选择的是个人 / 团队。
 import { createHash } from "node:crypto"
-import { fetchTeamContext, setCurrentTeam } from "./api.mjs"
+import { clearTeamIdentityCache, fetchTeamContext, setCurrentTeam } from "./api.mjs"
 
 const currentId = (data) => typeof data?.currentTeamId === "string" ? data.currentTeamId.trim() : ""
 const joined = (data) => Array.isArray(data?.teams)
@@ -24,6 +24,7 @@ export function createTeamModeController({ readOption }) {
   const inFlight = (globalThis[Symbol.for("loomy.teamMode.inflight")] ??= new Map())
   const seq = (globalThis[Symbol.for("loomy.teamMode.seq")] ??= { n: 0 })
   const stamp = () => { seq.n += 1; return seq.n }
+  let knownIdentity = false
   function options() {
     // 宿主 options 是插件级、没有 account 参数；用最近同步的账号作为最接近的近似。
     // 真正的按账号开关需要宿主提供 account 维度，不能在这里假装有。
@@ -43,6 +44,7 @@ export function createTeamModeController({ readOption }) {
     const previous = accounts.get(key)
     const data = await fetchTeamContext(credential.session, fetcher)
     const teams = joined(data), current = currentId(data)
+    knownIdentity = true
     const target = teams.find(t => t.teamId === current)?.teamId
       ?? teams.find(t => t.teamId === previous?.target)?.teamId
       ?? teams[0]?.teamId
@@ -78,6 +80,7 @@ export function createTeamModeController({ readOption }) {
     const verified = await fetchTeamContext(credential.session, fetcher)
     // 失败时不落 optionOn：宿主读数仍是新值，下一次 sync 会重试。
     if (currentId(verified) !== desired) throw new Error("积分账户切换未生效，请重试")
+    clearTeamIdentityCache()
     accounts.set(key, { teams: joined(verified), current: desired, target, optionOn, seq: stamp() })
     return true
   }

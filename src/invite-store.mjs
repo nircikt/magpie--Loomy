@@ -32,13 +32,6 @@ export function storePath() {
     ? (process.env.APPDATA || join(homedir(), "AppData", "Roaming"))
     : join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"))
   const dir = join(base, "magpie-plugin-loomy-auth")
-  const explicit = String(process.env.LOOMY_INVITE_STORE ?? "").trim()
-  if (explicit) {
-    // 覆盖入口只用于测试/便携安装，不允许把写盘位置指到插件数据目录之外。
-    const wanted = resolve(explicit)
-    const rel = relative(dir, wanted)
-    if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) return wanted
-  }
   return join(dir, "invites.json")
 }
 

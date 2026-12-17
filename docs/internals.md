@@ -44,6 +44,8 @@
 | `X-Loomy-Request-Purpose` | `chat.message` 等 17 个值 | 服务端裁决层按用途判定 |
 | `loomy-version` | 客户端版本，如 `0.9.39` | 取自 `app.getVersion()` |
 
+若官方客户端升级，先用 `latest.yml` 与安装包取证，再用 `LOOMY_CLIENT_UA` / `LOOMY_CLIENT_VERSION` / `LOOMY_CHAT_VERSION_OVERRIDE` 临时覆盖；不要在未抓包时猜测这些值。
+
 实现：`src/tracing.mjs`（生成）+ `src/chat.mjs`（只对 `/chat/completions` 注入）。
 `ChatId` 由 magpie 的 `sessionID` 经 sha256 推出 ⇒ 同一会话跨轮稳定。
 本插件自造的 `x-loomy-session` **不发给上游**（官方没有这个头）。
@@ -140,7 +142,7 @@
 |---|---|
 | 存什么 | `{ version, entries: [{ code, owner, at }] }`；`owner` 是 session 的 sha256 前 12 位 |
 | 不存什么 | **session 本身**、手机号、任何凭据 |
-| 位置 | `%APPDATA%\magpie-plugin-loomy-auth\invites.json`（非 Windows 为 `~/.config/...`），`LOOMY_INVITE_STORE` 只允许在插件数据目录内覆盖 |
+| 位置 | `%APPDATA%\magpie-plugin-loomy-auth\invites.json`（非 Windows 为 `~/.config/...`）；插件固定写入该位置，不再接受路径覆盖 |
 | 写入时机 | 每次登录 / 选码时查到自己的码就记一条（按 code 去重，最多 200 条，90 天过期） |
 | 读取时机 | `collectInviteCandidates()`：排除 `owner` 等于自己的那条（不能自己邀请自己） |
 | 失败策略 | 读不到 / 写不进 / 文件损坏 ⇒ 当空库，登录流程不受影响 |

@@ -244,10 +244,12 @@ test("活目录：上游省略 capabilities 时回退静态能力；静态也没
   assert.equal(models["Kimi-k2.6"].capabilities.attachment, true)
   assert.equal(models["Kimi-k2.6"].capabilities.reasoning, true)
   assert.ok("xhigh" in models["Kimi-k2.6"].variants, "缺 reasoning_efforts 时应沿用静态表的完整档位")
+  assert.equal(models["Kimi-k2.6"].defaultEffort, "low", "默认推理档也应沿用静态表")
 
   // auto 静态就是不支持工具/视觉，缺字段不许被默认成 true
   assert.equal(models.auto.capabilities.toolcall, false)
   assert.equal(models.auto.capabilities.attachment, false)
+  assert.equal(models.auto.defaultEffort, undefined, "无推理能力时不输出默认推理档")
 
   // 静态也没有的未知模型：保守按不支持
   assert.equal(models["brand-new"].capabilities.toolcall, false)

@@ -16,13 +16,14 @@ import {
   AUTH_ERROR_CODES,
   CLIENT_DEVICE_ID,
   CLIENT_MODEL_ID,
-  CLIENT_UA,
-  CLIENT_VERSION,
+  CLIENT_UA_EFFECTIVE,
+  CLIENT_VERSION_EFFECTIVE,
   ERROR_CODES,
   INTEGRATION_BASE,
   LEDGER_MAX_PAGES,
   LEDGER_PAGE_SIZE,
   REQUEST_TIMEOUT_MS,
+  TEAM_IDENTITY_CACHE_TTL_MS,
   XFYUN_ACCOUNT_BASE,
   configuredProxy,
 } from "./constants.mjs"
@@ -47,7 +48,7 @@ function integrationHeaders(session) {
   // 实测：两个头都要，只给 Authorization 上游回鉴权失败
   // UA 恒为官方客户端 UA（CLIENT_UA 是全插件唯一常量）；不写就是 fetch 的默认 `node`，
   // 那是「第三方客户端」的信号头之一。
-  return { token: session, Authorization: `Bearer ${session}`, "user-agent": CLIENT_UA }
+  return { token: session, Authorization: `Bearer ${session}`, "user-agent": CLIENT_UA_EFFECTIVE }
 }
 
 /**
@@ -226,13 +227,40 @@ export async function fetchBalances(session, fetcher = fetch) {
   return { permanent, daily: dailyVal, total }
 }
 
+const teamIdentityCache = (globalThis[Symbol.for("loomy.team.identity.cache")] ??= new Map())
+const teamIdentityInflight = (globalThis[Symbol.for("loomy.team.identity.inflight")] ??= new Map())
+
+export function clearTeamIdentityCache() {
+  teamIdentityCache.clear()
+  teamIdentityInflight.clear()
+}
+
 /** 当前团队由服务端的账号上下文决定，不能从个人钱包或 isInternal 猜。 */
-export async function fetchTeamIdentity(session, fetcher = fetch) {
-  const data = await fetchTeamContext(session, fetcher)
-  const id = typeof data.currentTeamId === "string" ? data.currentTeamId.trim() : ""
-  if (!id) return null
-  const team = Array.isArray(data.teams) ? data.teams.find((row) => row?.teamId === id) : undefined
-  return { id, name: typeof team?.name === "string" ? team.name.trim() : "" }
+export async function fetchTeamIdentity(session, fetcher = fetch, now = Date.now()) {
+  const key = typeof session === "string" ? session.trim() : ""
+  if (!key) throw Object.assign(new Error("Loomy 账号缺少 session，请重新登录"), { signIn: "expired", status: 401 })
+  const hit = teamIdentityCache.get(key)
+  if (hit && Math.abs(now - hit.at) < TEAM_IDENTITY_CACHE_TTL_MS) return hit.value
+  const pending = teamIdentityInflight.get(key)
+  if (pending) return pending
+  const task = (async () => {
+    const data = await fetchTeamContext(session, fetcher)
+    const id = typeof data.currentTeamId === "string" ? data.currentTeamId.trim() : ""
+    const team = Array.isArray(data.teams)
+      ? data.teams.find((row) => row?.teamId === id)
+      : undefined
+    const value = id
+      ? { id, name: typeof team?.name === "string" ? team.name.trim() : "" }
+      : null
+    teamIdentityCache.set(key, { at: Date.now(), value })
+    return value
+  })()
+  teamIdentityInflight.set(key, task)
+  try {
+    return await task
+  } finally {
+    if (teamIdentityInflight.get(key) === task) teamIdentityInflight.delete(key)
+  }
 }
 
 /** 成员资格与当前身份分开读取；个人模式下仍可有已加入的团队。 */
@@ -422,9 +450,9 @@ function clientBase() {
   return {
     appid: APP_ID,
     modelid: CLIENT_MODEL_ID,
-    version: CLIENT_VERSION,
+    version: CLIENT_VERSION_EFFECTIVE,
     devid: CLIENT_DEVICE_ID,
-    ua: CLIENT_UA,
+    ua: CLIENT_UA_EFFECTIVE,
     traceid: traceId(),
   }
 }
@@ -436,7 +464,7 @@ export async function signedPost(path, param, what, fetcher = fetch) {
     "Content-Type": "application/json",
     // 签名只覆盖 method/path/digest/content-type/date/nonce，UA 不在签名内；
     // 但出站请求仍必须带官方客户端 UA（见 constants.mjs 的 CLIENT_UA）。
-    "user-agent": CLIENT_UA,
+    "user-agent": CLIENT_UA_EFFECTIVE,
   }
   const url = `${XFYUN_ACCOUNT_BASE}${path}`
   assertUpstream(url)

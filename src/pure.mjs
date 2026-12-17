@@ -517,6 +517,7 @@ function modelShape(m, base = {}) {
   const toolCall = m.toolCall ?? baseCaps.toolcall ?? base?.toolcall ?? base?.tool_call ?? false
   const images = m.images ?? baseCaps.attachment ?? base?.attachment ?? false
   const video = m.video ?? baseCaps.input?.video ?? false
+  const defaultEffort = m.defaultEffort ?? base?.defaultEffort
   const effortNames = efforts.length
     ? efforts
     : (base?.variants && Object.keys(base.variants).length ? Object.keys(base.variants) : ["low", "medium", "high"])
@@ -558,6 +559,9 @@ function modelShape(m, base = {}) {
       output: ["text"],
     },
     variants: reasoning ? Object.fromEntries(effortNames.map((e) => [e, {}])) : {},
+  }
+  if (reasoning && typeof defaultEffort === "string" && defaultEffort.trim()) {
+    shape.defaultEffort = defaultEffort.trim()
   }
   // 上游 2026-12-10 起展示名不再带 `(x2.0)` 后缀 → parseModels 拿不到 rate。
   // 静态表是逐模型实测过的倍率，上游不给时沿用它；两者都没有就不画倍率。
