@@ -73,8 +73,10 @@
 □ 15. 团队共享池与成员每日限额分开显示，任一耗尽均正确参与路由
       判据：node --test tests/team-usage.test.mjs 全绿；共享池没有虚构的每日重置或比例，团队上限不覆盖个人签到凭据
 
-□ 16. 身份开关实际切换服务端身份，切到哪个就显示哪个钱包
-      判据：node --test tests/team-mode.test.mjs 全绿；开关置顶、使用点实时读取，切换后校验并清缓存，usage 没有 POST
+□ 16. 个人 / 团队身份切换按账号生效
+      判据：node --test tests/team-mode.test.mjs 全绿；不声明全局 team_mode 开关；
+            支持 cardActions 的宿主在 usage.actions 上显示账号级动作；
+            auth.action 在当前账号 getAuth 作用域内 POST current-team 并验证，切换后清 identity/usage 缓存
 
 □ 17. 上游 429 / 5xx 分档正确，且热路径不发请求
       判据：node --test tests/rate-limit.test.mjs 全绿 ——

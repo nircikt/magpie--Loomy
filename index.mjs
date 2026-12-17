@@ -78,9 +78,7 @@ import { createTeamModeController } from "./src/team-mode.mjs"
 const API_URL = `${INTEGRATION_BASE}/api/v1`
 
 export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
-  const teamMode = magpie?.option ? createTeamModeController({
-    readOption: () => magpie.option(PROVIDER, "team_mode") === true,
-  }) : null
+  const teamMode = createTeamModeController()
   const log = (message, level = "info") => {
     try {
       client?.app?.log?.({ service: "loomy", level, message })
@@ -601,7 +599,7 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
         const credential = _pure.credentialOf(auth)
         if (!credential) return { error: "未登录", windows: [] }
 
-        const value = await readUsage(credential)
+        const value = await readUsage(credential, { observeTeam: teamMode?.observe })
 
         // 把推导出来的当天上限记回凭据 → 下次 usage 零额外请求。
         // ⚠ 写回前重读最新凭据：readUsage 可能耗时数秒，期间签到若写入权威 quota，
@@ -613,6 +611,21 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
         if (patch) await remember(provider?.id ?? PROVIDER, freshAuth, patch)
 
         const usage = publicUsage(value)
+        if (magpie?.cardActions === true) {
+          const state = teamMode?.stateOf(credential)
+          usage.actions ??= []
+          if (state?.teams?.length) {
+            usage.actions.push({
+              id: state.current ? "team_mode_personal" : "team_mode_team",
+              label: state.current ? "切到个人积分" : "切到团队积分",
+              labels: {
+                en: state.current ? "Use personal credits" : "Use team credits",
+                "zh-TW": state.current ? "切到個人積分" : "切到團隊積分",
+                ja: state.current ? "個人積分に切替" : "チーム積分に切替",
+              },
+            })
+          }
+        }
         // 新手任务：一次性可领的 1 万分，只做 aside 展示（不参与路由）。
         // ⚠ 单独缓存 10 分钟 —— 它是另一个端点，而 usage 会被频繁刷新。
         const extra = value._team ? undefined : await onboardingWindowFor(credential)
@@ -644,6 +657,26 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
       async checkin(getAuth, provider) {
         return runCheckin({ getAuth, providerId: provider?.id ?? PROVIDER })
       },
+
+      /** 卡片动作：按当前 getAuth 的账号作用域切换个人 / 团队积分身份。 */
+      async action(getAuth, provider, { id, signal } = {}) {
+        const auth = await getAuth()
+        const credential = _pure.credentialOf(auth)
+        if (!credential) return { message: "未登录" }
+        if (id !== "team_mode_personal" && id !== "team_mode_team") return { message: "未知操作" }
+        const state = teamMode?.stateOf(credential)
+        if (!state?.teams?.length) return { message: "当前账号未加入团队" }
+        const fetcher = signal
+          ? (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.any([signal, init.signal].filter(Boolean)) })
+          : undefined
+        try {
+          const result = await teamMode.setDesired(credential, id === "team_mode_team", fetcher)
+          if (result.ok) clearUsageCache()
+          return { message: result.message }
+        } catch (error) {
+          return { message: `切换失败：${String(error?.message ?? error)}` }
+        }
+      },
     },
 
     // ═══ ⑦ 每账号的模型目录 ═══════════════════════════════════════
@@ -663,16 +696,9 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
         //   （2026-12-03 起实测：单次爆发 128 条 / 20 秒）。
         const hit = catalog.get(credential.session)
         const hitTtl = hit?.failed ? CATALOG_FAIL_TTL_MS : CATALOG_TTL_MS
-        // 团队开关被拨动（本地读数变化，零网络）→ 即便缓存新鲜也要先 sync 切换服务端身份，
-        // 否则 immediate:true 的重拉命中新鲜缓存、身份最长 10 分钟不生效（BUG-2 / 坑 #22）。
-        const toggled = teamMode?.optionToggled?.(credential) === true
-        // While the identity circuit breaker is open, sync is skipped and optionOn cannot
-        // update, so `toggled` would stay true and bypass the fresh cache on EVERY models()
-        // call -> re-introduces the network storm the breaker exists to prevent. Defer the
-        // forced refetch until the breaker expires; the next models() then syncs + clears the
-        // catalog + refetches, so the switch takes effect by then at the latest.
-        const forceRefresh = toggled && Date.now() >= teamSyncBox.downUntil
-        if (hit && Date.now() - hit.at < hitTtl && !forceRefresh) return hit.models
+        // 0.5.3 起团队身份切换只由 usage 卡片动作显式触发并清目录缓存；
+        // 这里不再根据全局 option 抢跑重拉，避免旧开关语义复活或缓存被反复绕过。
+        if (hit && Date.now() - hit.at < hitTtl) return hit.models
 
         // 并发去重：同一 session 的多次 models() 共用一次拉取（卡片 + 路由组同时刷）。
         const pending = modelsInflight.get(credential.session)

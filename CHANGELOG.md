@@ -3,6 +3,10 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.5.3 — 2026-12-18
+
+个人 / 团队积分切换改为真正的账号级卡片动作：不再声明插件级 `team_mode` 开关，也不再由后台目录刷新隐式改身份；支持 `cardActions` 的宿主会在每个账号的 usage 卡片上显示「切到团队积分 / 切到个人积分」，动作在该账号的 `getAuth()` 作用域里调用官方 `current-team` 接口并验证身份，成功后清 identity / usage 缓存。多账号互不影响，旧宿主自动隐藏该动作。
+
 ## 0.5.2 — 2026-12-18
 
 补齐上一轮剩余项：团队身份增加 60 秒短缓存，减少 usage 缓存过期后的重复 identity 请求；模型输出 `defaultEffort`；邀请码库固定写入插件数据目录，不再接受 `LOOMY_INVITE_STORE` 路径覆盖；协议真值增加环境变量覆盖入口，当前 `latest.yml` 仍确认为官方客户端 0.9.39，默认值不变。

@@ -93,14 +93,14 @@ test("R10-prompt escaped marker variants are detected", () => {
 })
 
 // (BUG-2) observation records were instance-private while the catalog cache is shared.
-test("R10-team a second controller still sees the recorded team membership", async () => {
+test("R10-team a second controller still sees the recorded team state", async () => {
   resetTeamModeState()
   const json = (data) => new Response(JSON.stringify({ code: "000000", data }))
   const fetcher = async () => json({ currentTeamId: "T1", teams: [{ teamId: "T1", status: "active" }] })
   const a = createTeamModeController({ readOption: () => true })
   await a.sync({ session: "s-r10-team", uid: "u" }, fetcher)
   const b = createTeamModeController({ readOption: () => true })
-  assert.equal(b.options().length, 1, "reload/dual-instance must not lose the team switch")
+  assert.equal(b.stateOf({ session: "s-r10-team", uid: "u" }).current, "T1", "reload/dual-instance must not lose the team state")
   resetTeamModeState()
 })
 

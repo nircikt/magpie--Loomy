@@ -152,6 +152,20 @@
 
 判据：`node --test tests/invite-store.test.mjs`（去重、排除自己、损坏降级、过期、指纹稳定）。
 
+## 6.1 个人 / 团队积分切换：账号级卡片动作（0.5.3）
+
+宿主 `magpie.option(provider, key)` 是 provider 级，没有 account 维度；旧版 `team_mode` 全局开关无法安全表达「A 号个人、B 号团队」。0.5.3 起不再声明 `team_mode` 选项，改为：
+
+| 环节 | 行为 |
+|---|---|
+| 观察 | `usage()` 与 `provider.models()` 读取 `GET /api/v1/user/identity` 时，把当前账号的 active 团队、当前身份记入按账号键控的共享状态；不额外发请求 |
+| 声明 | 仅当宿主 `magpie.cardActions === true` 且该账号有 active 团队时，在 `usage.actions` 上给出 `team_mode_personal` 或 `team_mode_team` 一个动作 |
+| 执行 | `auth.action(getAuth, provider, {id})` 在当前账号 `getAuth()` 作用域里调用 `POST /api/v1/user/current-team`，再次读 `identity` 验证，失败不落状态 |
+| 失效 | 成功后清团队 identity 缓存与 usage 缓存；目录缓存在下一次刷新时按新身份重拉。动作与后台 sync 共用按账号的 inFlight 队列，避免同账号竞态 |
+| 兼容 | 旧宿主没有 `cardActions` 时不显示动作；旧配置里的全局 `team_mode` 不再被读取，也不会触发身份切换 |
+
+判据：`node --test tests/team-mode.test.mjs`（含宿主链路：cardActions → usage.actions → auth.action → 清缓存 → 下一次 usage 不读旧状态）。
+
 ## 8. Loomy 客户端的内核是 opencode（2026-11-23 抓包确证）
 
 不是推测：用客户端自带的 `resources/opencode/win32-x64/opencode.exe`（`--version` = **1.14.22**）

@@ -33,7 +33,7 @@
 
 import { _pure } from "./pure.mjs"
 import { USAGE_CACHE_TTL_MS, USAGE_FAIL_TTL_MS, USAGE_HOT_TTL_MS, USAGE_LEAD_POINTS } from "./constants.mjs"
-import { clearTeamIdentityCache, fetchBalances, fetchDailyLedger } from "./api.mjs"
+import { fetchBalances, fetchDailyLedger } from "./api.mjs"
 import { readTeamUsage } from "./team.mjs"
 
 const { beijingCycleDate, balanceLine, windowsOf } = _pure
@@ -66,7 +66,7 @@ export function hotUsage(credential, now = Date.now()) {
  * @param options.now epoch 毫秒（注入以便测试）
  * @param options.fast `true` = 请求热路径：只读缓存、零网络请求
  */
-export async function readUsage(credential, { now = Date.now(), fetcher = fetch, fast = false, signal } = {}) {
+export async function readUsage(credential, { now = Date.now(), fetcher = fetch, fast = false, signal, observeTeam = undefined } = {}) {
   if (fast) return hotUsage(credential, now)
 
   const key = credential.session
@@ -108,7 +108,7 @@ export async function readUsage(credential, { now = Date.now(), fetcher = fetch,
   const task = (async () => {
     let value
     try {
-      value = await compute(credential, now, fetcher)
+      value = await compute(credential, now, fetcher, observeTeam)
     } catch (error) {
       // 发起方自己被取消：不写失败缓存（下一次该重试），返回可识别的取消结果
       // 给发起方；搭车方走上面的 Promise.race，拿不到这个对象。
@@ -141,8 +141,8 @@ export async function readUsage(credential, { now = Date.now(), fetcher = fetch,
   }
 }
 
-async function compute(credential, now, fetcher) {
-  const team = await readTeamUsage(credential, now, fetcher)
+async function compute(credential, now, fetcher, observeTeam = undefined) {
+  const team = await readTeamUsage(credential, now, fetcher, observeTeam)
   if (team) return team
 
   const pools = await fetchBalances(credential.session, fetcher)

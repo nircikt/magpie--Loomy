@@ -212,20 +212,14 @@ test("state BUG-1 quotaToRemember: derived value does not overwrite credential c
   assert.deepEqual(quotaToRemember(value, credEmpty), { dailyQuota: 480, dailyCycleDate: TODAY })
 })
 
-// ── state BUG-2: optionToggled detects a real toggle, ignores no-team accounts ──
-test("state BUG-2 optionToggled: true on real toggle, false for no-team / first observation", async () => {
-  let opt = true
-  const ctrl = createTeamModeController({ readOption: () => opt })
+// ── state BUG-2: 记录必须跨实例共享；全局 option 切换已被账号级 action 取代 ──
+test("state BUG-2 team state survives reload and is account-scoped", async () => {
+  const json = (data) => new Response(JSON.stringify({ code: "000000", data }))
   const cred = { session: SESSION, uid: "u1" }
-  const teamIdent = { code: "000000", data: { currentTeamId: "T1", teams: [{ teamId: "T1", status: "active" }] } }
-  const fetcher = async () => jsonRes(200, teamIdent)
-  assert.equal(ctrl.optionToggled(cred), false, "first observation: no record -> false")
-  await ctrl.sync(cred, fetcher) // records optionOn = !!current = true
-  assert.equal(ctrl.optionToggled(cred), false, "option matches recorded -> false")
-  opt = false
-  assert.equal(ctrl.optionToggled(cred), true, "user toggled -> true")
-  const personal = createTeamModeController({ readOption: () => true })
-  const personalIdent = { code: "000000", data: { currentTeamId: "", teams: [] } }
-  await personal.sync(cred, async () => jsonRes(200, personalIdent))
-  assert.equal(personal.optionToggled(cred), false, "no teams -> toggle not shown -> false")
+  const teamIdent = { currentTeamId: "T1", teams: [{ teamId: "T1", status: "active" }] }
+  const ctrl = createTeamModeController({})
+  await ctrl.sync(cred, async () => json(teamIdent))
+  const reloaded = createTeamModeController({})
+  assert.equal(reloaded.stateOf(cred).current, "T1")
+  assert.deepEqual(reloaded.options(), [])
 })
