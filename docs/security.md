@@ -10,7 +10,7 @@
 | session / 签名密钥**永不**出现在日志、错误消息、响应头 | `src/hardening.mjs` 的 `redact()`，`chat.mjs`/`api.mjs` 的所有错误路径都过它 | `node --test tests/security.test.mjs` 里「错误消息不许带 session」用例 |
 | 凭据只在 `getAuth()` 作用域内读，不跨账号 | `index.mjs` 每个钩子各取一次 `getAuth()` | 代码审查 + `getAuth` 无全局缓存 |
 | 伪造 refresh_token 一律禁止 | `auth.refresh()` 恒 `undefined` | 过期就报 `signIn: "expired"`，不假装能续 |
-| 凭据不落盘到插件目录 | 插件不写盘（除 magpie 自己的凭据库） | `grep -rn "writeFile" src/` 只命中 invite-store.mjs（邀请码库，无凭据） |
+| 凭据不落盘到插件目录 | magpie 凭据库由宿主管理；插件唯一自写文件是邀请码库 | `grep -rn "writeFile" src/` 只命中 invite-store.mjs（邀请码库，无凭据） |
 
 ## 2. 网络：只连两个官方域
 
@@ -27,6 +27,7 @@
 ## 3. 不碰本机其它应用的数据
 
 - 不读 Loomy 客户端目录、不读浏览器 cookie、不读任何 `*.json` 凭据文件。
+- **provider-only**：不向宿主暴露 `tool` 钩子，也不提供本地文件、命令、浏览器或 GitHub 工具桥；本插件没有本机执行面。
 - `src/desktop.mjs` 已删除（原实现会读本机客户端登录态）。
 - 判据：`grep -rn "AppData\|Roaming\|auth-session" src/ index.mjs` 应为空。
 
@@ -54,7 +55,7 @@
 
 ## 6. 仓库卫生
 
-- `npm pack` 白名单只含运行必需文件（`files` 字段）。
+- `npm pack` 白名单包含运行源码、文档、自检脚本与回归测试；不包含发布辅助工具或本机证据。
 - `scripts/privacy-scan.mjs` 必须 0 命中（手机号、token、密钥、绝对路径）。
 - 不提交 `verification/` 这类本机证据目录。
 - 不在 README 里贴真实账号、手机号、session 片段。

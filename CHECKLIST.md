@@ -86,6 +86,11 @@
       判据：新手任务/邀请码任一步失败 → outcome: failed，已到手明细保留；
             不再因为 ① first-login 成功就报 done/claimed（AL16）
       出处：index.mjs runCheckin
+
+□ 19. provider-only：不暴露 tool 钩子或本地工具桥
+      判据：`plugin.tool === undefined`；`src/` 里没有 file/shell/github bridge 模块；
+            `rg "local_file_root|local_file_max_bytes|file_read|file_write|file_patch|file_list|shell_exec|open_url|github_(read|write|push)|tool\s*:" index.mjs src/` 为空
+      出处：magpie-plugin skill §1 / BA11
 ```
 
 ---

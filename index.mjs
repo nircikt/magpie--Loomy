@@ -74,9 +74,6 @@ import { readUsage, publicUsage, quotaToRemember, clearUsageCache, hotUsage } fr
 import { chatFetch } from "./src/chat.mjs"
 import { inviteCandidates, markInviteCodeDead, ownerTag, rememberInviteCodes } from "./src/invite-store.mjs"
 import { createTeamModeController } from "./src/team-mode.mjs"
-import { pickCredential, readAuthFile } from "./src/store.mjs"
-import { createFileBridgeTools } from "./src/file-bridge.mjs"
-import { createGithubBridgeTools } from "./src/github-bridge.mjs"
 
 const API_URL = `${INTEGRATION_BASE}/api/v1`
 
@@ -90,17 +87,6 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
     } catch {
       // 没有日志通道就算了
     }
-  }
-
-  const toolCredential = (directory = "", account = undefined) => {
-    const picked = pickCredential({
-      authFile: readAuthFile({ directory }),
-      provider: PROVIDER,
-      credentialOf: _pure.credentialOf,
-      account,
-    })
-    if (!picked) throw new Error("未登录 Loomy，或本机没有可用的 Loomy 账号")
-    return picked
   }
 
   // 卡片标题与文案不在这里做 —— 那是 registry 条目的职责（registry-entry.json）。
@@ -270,22 +256,6 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
     }
   }
 
-  const option = (key, fallback) => {
-    try {
-      const value = magpie?.option?.(PROVIDER, key)
-      return value === undefined || value === null ? fallback : value
-    } catch {
-      return fallback
-    }
-  }
-
-  const localFileBridge = createFileBridgeTools({
-    getRoot: () => option("local_file_root", "*"),
-    getMaxBytes: () => option("local_file_max_bytes", undefined),
-  })
-
-  const githubBridge = createGithubBridgeTools()
-
   // 目录拉取（models() 的真身）：团队身份同步 + liveModels + 失败兜底/短 TTL。
   // 抽成闭包函数而非对象方法，避免依赖 `this`（宿主可能解构调用 models）。
   const fetchModelsFor = async (credential, teamMode) => {
@@ -325,13 +295,6 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
       return fallback
     }
   }
-
-  const signalFetcher = (signal) => signal
-    ? (url, init = {}) => fetch(url, {
-      ...init,
-      signal: AbortSignal.any([signal, init.signal].filter(Boolean)),
-    })
-    : undefined
 
   /**
    * 签到的真身：每天把能领的都领一遍（每日额度 / 新手任务 / 邀请码）。
@@ -425,58 +388,6 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
     return result
   }
 
-  const checkinForTool = async ({ getAuth, providerId = PROVIDER, signal } = {}) => {
-    const auth = await getAuth()
-    const credential = _pure.credentialOf(auth)
-    if (!credential) return { outcome: "failed", message: "未登录" }
-
-    const claim = await claimDailyQuota(credential.session, { fetcher: signalFetcher(signal) })
-    const result = _pure.checkinOutcome(claim)
-    if (claim.ok) clearUsageCache()
-
-    const extras = []
-    const failures = []
-    try {
-      const state = await fetchOnboarding(credential.session, signalFetcher(signal))
-      const { claimed, failed } = await claimAllTasks(credential.session, state.tasks, signalFetcher(signal))
-      const window = _pure.onboardingWindow(state.tasks, state.total)
-      onboardingCache.set(credential.session, failed.length > 0
-        ? { at: Date.now(), value: window, failed: true }
-        : { at: Date.now(), value: null })
-      const fresh = claimed.filter((entry) => !entry.alreadyCompleted)
-      if (fresh.length > 0) {
-        const gained = fresh.reduce((total, entry) => total + (Number(entry.points) || 0), 0)
-        extras.push(`新手任务 +${gained} 分`)
-        clearUsageCache()
-      }
-      if (failed.length > 0) failures.push(`新手任务 ${failed.length} 项领取失败`)
-    } catch (error) {
-      failures.push(`新手任务：${error?.message ?? error}`)
-    }
-
-    try {
-      const picked = await pickInviteFor(credential.session, signalFetcher(signal))
-      if (picked) {
-        const redemption = await bindInviteCode(credential.session, picked, "", signalFetcher(signal))
-        if (redemption.ok && !redemption.alreadyActivated) {
-          extras.push(`邀请码 +${_pure.INVITE_REWARD_POINTS} 分`)
-          clearUsageCache()
-        } else if (!redemption.ok && !_pure.inviteRejectionIsPermanent(redemption.message)) {
-          failures.push(`邀请码：${redemption.message}`)
-        }
-      }
-    } catch (error) {
-      failures.push(`邀请码：${error?.message ?? error}`)
-    }
-
-    if (extras.length) result.message += ` · ${extras.join(" · ")}`
-    if (failures.length) {
-      result.outcome = "failed"
-      result.message += `${result.message ? " · " : ""}未完成：${failures.join("；")}`
-    }
-    return result
-  }
-
   return {
     // ═══ ① 声明 provider ═══════════════════════════════════════════
     config: async (cfg) => {
@@ -505,18 +416,6 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
             label: "请求体无损去重",
             description: "默认关闭。开启后只折叠逐字节相同的重复消息；多轮对话里重复提问是正常上下文，误删会让模型读不懂上下文，所以只在明确需要省积分时开启。",
             default: false,
-          },
-          {
-            key: "local_file_root",
-            label: "本地文件工具根目录",
-            description: "默认 *（整台电脑）。填一个绝对路径可把 file_read / file_write / file_patch / file_list 收窄到该目录及其子目录。",
-            default: "*",
-          },
-          {
-            key: "local_file_max_bytes",
-            label: "本地文件工具大小上限（字节）",
-            description: "单次读取或写入的最大字节数，默认 1048576，硬上限 8388608。",
-            default: 1048576,
           },
         ]
       },
@@ -672,7 +571,7 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
             // ⚠ 热路径**只读缓存**，一个额外请求都不发（见 `usage.mjs` 的 `hotUsage`）：
             //   以前这里会顺手拉余额、乃至翻最多 6 页流水，既拖慢首字，也自己给自己加限流。
             const usageValue = hotUsage(current)
-            // 无损去重：默认开；显式关（插件选项 body_dedupe=false）才不做。
+            // 无损去重：默认关；只有插件选项 body_dedupe=true 才做。
             let dedupe = false
             try {
               if (magpie?.option?.(PROVIDER, "body_dedupe") === true) dedupe = true
@@ -745,93 +644,6 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
       async checkin(getAuth, provider) {
         return runCheckin({ getAuth, providerId: provider?.id ?? PROVIDER })
       },
-    },
-
-    // agent 工具：只提供 Loomy 自身状态，不读取或修改用户文件。
-    tool: {
-      status: {
-        description: "查看讯飞 Loomy 账号实况：登录账号（打码）、今日池与永久池、团队模式。用于自查为什么这个账号没被路由选中，不读取本机文件。",
-        args: {
-          type: "object",
-          properties: {
-            account: {
-              type: "string",
-              description: "可选：目标账号的 authKey（loomy / loomy#xxx）或 accountId。多账号时必填，避免查错号。",
-            },
-          },
-          additionalProperties: false,
-        },
-        async execute(args = {}, ctx = {}) {
-          const { id, record, credential } = toolCredential(ctx?.directory ?? "", args?.account)
-          const value = await readUsage(credential, { signal: ctx?.abort })
-          const usage = publicUsage(value)
-          return {
-            provider: PROVIDER,
-            authKey: id,
-            accountId: record?.accountId ?? credential.accountId ?? "",
-            phone: _pure.maskPhone?.(record?.phone ?? credential.phone ?? "") ?? "",
-            teamMode: value._team === true,
-            windows: usage.windows ?? [],
-          }
-        },
-      },
-
-      checkin: {
-        description: "执行一次 Loomy 签到（幂等）：刷新当日赠送额度并领取可领奖励。返回真实 outcome 与到手说明；不写入凭据，不读取本机文件。",
-        args: {
-          type: "object",
-          properties: {
-            account: {
-              type: "string",
-              description: "可选：目标账号的 authKey（loomy / loomy#xxx）或 accountId。多账号时必填，避免查错号。",
-            },
-          },
-          additionalProperties: false,
-        },
-        async execute(args = {}, ctx = {}) {
-          const { record, credential } = toolCredential(ctx?.directory ?? "", args?.account)
-          const result = await checkinForTool({
-            getAuth: async () => record,
-            providerId: PROVIDER,
-            signal: ctx?.abort,
-          })
-          return { provider: PROVIDER, accountId: record?.accountId ?? credential.accountId ?? "", ...result }
-        },
-      },
-
-      models: {
-        description: "列出当前 Loomy 账号真实可用的聊天模型、上下文窗口和工具调用能力。",
-        args: {
-          type: "object",
-          properties: {
-            account: {
-              type: "string",
-              description: "可选：目标账号的 authKey（loomy / loomy#xxx）或 accountId。多账号时必填，避免查错号。",
-            },
-          },
-          additionalProperties: false,
-        },
-        async execute(args = {}, ctx = {}) {
-          const { credential } = toolCredential(ctx?.directory ?? "", args?.account)
-          const models = await liveModels(credential.session, staticModels(), signalFetcher(ctx?.abort))
-          const entries = Object.entries(models ?? {})
-          const declared = new Set(Object.keys(staticModels()))
-          return {
-            provider: PROVIDER,
-            count: entries.length,
-            models: entries.map(([id, model]) => ({
-              id,
-              name: model?.name ?? "",
-              declared: declared.has(id),
-              context: model?.limit?.context ?? null,
-              toolCall: model?.capabilities?.toolcall === true || model?.toolcall === true,
-            })),
-          }
-        },
-      },
-
-      ...localFileBridge,
-      ...githubBridge,
     },
 
     // ═══ ⑦ 每账号的模型目录 ═══════════════════════════════════════

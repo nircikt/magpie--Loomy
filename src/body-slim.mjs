@@ -1,4 +1,4 @@
-// src/body-slim.mjs —— 请求体无损瘦身（默认开，可关）
+// src/body-slim.mjs —— 请求体无损瘦身（默认关，可显式开启）
 //
 // Loomy 按**输入 token** 计积分（2026-12-07 实测：25 token → 1 分，
 // 19,829 token → 5 分，≈每 4k token 1 分；响应里直接带 points_consumed）。

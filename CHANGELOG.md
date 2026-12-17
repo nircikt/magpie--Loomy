@@ -3,6 +3,10 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.5.0 — 2026-12-18
+
+回到纯 provider 插件：移除整个 `tool` 钩子（`status` / `checkin` / `models`）以及本地文件、`open_url`、`shell_exec`、GitHub 读写推送工具桥；删除只供工具使用的 `src/store.mjs` / `src/file-bridge.mjs` / `src/github-bridge.mjs` 与对应回归测试。解析层同时收紧：上游省略能力字段时回退静态实测值，静态也没有则按「不支持工具/视觉」处理；`output.text=false` 的生成模型不再进入 chat 目录；`Retry-After: 0` 不再触发立即重试。
+
 ## 0.4.6 — 2026-12-16
 
 新增 GitHub 工具桥：`github_read`（读仓库文件）、`github_write`（单文件提交推送）、`github_push`（本地多文件一次性提交推送）。鉴权用本机 `gh auth login`，全部走 REST API，不依赖 git 直连。

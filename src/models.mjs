@@ -162,7 +162,13 @@ export async function liveModels(session, fallback, fetcher = fetch) {
     const base = fallback[row.id]
     out[row.id] = modelShape(row, {
       api: { url: API_URL, npm: NPM },
-      ...(base ? { limit: base.limit, capabilities: base.capabilities, rate: base.rate, free: base.free } : {}),
+      ...(base ? {
+        limit: base.limit,
+        capabilities: base.capabilities,
+        variants: base.variants,
+        rate: base.rate,
+        free: base.free,
+      } : {}),
     })
   }
   // 目录里没有的静态条目补回（例如 `auto` 有时不下发），保证菜单稳定

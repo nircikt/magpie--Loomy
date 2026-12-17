@@ -26,6 +26,7 @@ test("R10-1 busy backoff keeps its defaults when LOOMY_BUSY_DELAYS is unset", ()
 test("R10-9 negative / past Retry-After is ignored, not turned into 0", () => {
   const h = (v) => ({ headers: { get: (k) => (k.toLowerCase() === "retry-after" ? v : null) } })
   assert.equal(retryAfterMs(h("-5")), undefined)
+  assert.equal(retryAfterMs(h("0")), undefined)
   assert.equal(retryAfterMs(h(new Date(Date.now() - 60_000).toUTCString())), undefined)
   assert.ok(retryAfterMs(h("3")) >= 2000)
 })

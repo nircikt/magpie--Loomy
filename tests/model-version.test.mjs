@@ -211,3 +211,53 @@ test("活目录：上游只回裸名时，也不许靠 fallback 把裸名补回�
   // 上游这一轮给的其它条目照常保留
   assert.equal(models["Kimi-k2.6"].limit.context, 262_144)
 })
+
+// ── ④ 能力字段缺失：回退静态实测值，不把「未知」说成「支持」────────────
+
+test("活目录：上游省略 capabilities 时回退静态能力；静态也没有则按不支持", async () => {
+  const fetcher = catalogFetcher([
+    upstreamRow("Kimi-k2.6", "Kimi k2.6(x6.5)", {
+      context_length: 262_144,
+      max_output_tokens: 65_536,
+      reasoning_efforts: [],
+      capabilities: undefined,
+    }),
+    upstreamRow("auto", "自动 · 均衡", {
+      reasoning_efforts: [],
+      context_length: undefined,
+      max_output_tokens: undefined,
+      capabilities: undefined,
+    }),
+    upstreamRow("brand-new", "Brand New", {
+      reasoning_efforts: [],
+      capabilities: undefined,
+    }),
+  ])
+  const models = await liveModels("S-offline-no-caps", staticModels(), fetcher)
+
+  // 已知静态条目：缺字段不能把实测的视觉/工具能力抹掉
+  assert.equal(models["Kimi-k2.6"].capabilities.toolcall, true)
+  assert.equal(models["Kimi-k2.6"].capabilities.attachment, true)
+  assert.equal(models["Kimi-k2.6"].capabilities.reasoning, true)
+  assert.ok("xhigh" in models["Kimi-k2.6"].variants, "缺 reasoning_efforts 时应沿用静态表的完整档位")
+
+  // auto 静态就是不支持工具/视觉，缺字段不许被默认成 true
+  assert.equal(models.auto.capabilities.toolcall, false)
+  assert.equal(models.auto.capabilities.attachment, false)
+
+  // 静态也没有的未知模型：保守按不支持
+  assert.equal(models["brand-new"].capabilities.toolcall, false)
+  assert.equal(models["brand-new"].capabilities.attachment, false)
+})
+
+test("活目录：type=chat 但 capabilities.output.text=false 的生成模型仍被过滤", async () => {
+  const fetcher = catalogFetcher([
+    upstreamRow("video-only", "Video Only", {
+      capabilities: { output: { text: false } },
+    }),
+    DATED_ROW,
+  ])
+  const models = await liveModels("S-offline-video-text", staticModels(), fetcher)
+  assert.equal("video-only" in models, false, "output.text=false 不能进 chat 菜单")
+  assert.ok(models[DATED], "正常 chat 模型仍应保留")
+})
