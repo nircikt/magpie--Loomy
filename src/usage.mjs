@@ -33,7 +33,7 @@
 
 import { _pure } from "./pure.mjs"
 import { USAGE_CACHE_TTL_MS, USAGE_FAIL_TTL_MS, USAGE_HOT_TTL_MS, USAGE_LEAD_POINTS } from "./constants.mjs"
-import { fetchBalances, fetchDailyLedger } from "./api.mjs"
+import { clearTeamIdentityCache, fetchBalances, fetchDailyLedger } from "./api.mjs"
 import { readTeamUsage } from "./team.mjs"
 
 const { beijingCycleDate, balanceLine, windowsOf } = _pure

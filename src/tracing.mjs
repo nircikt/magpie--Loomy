@@ -31,7 +31,7 @@
 
 import crypto from "node:crypto"
 
-import { LOOMY_CHAT_VERSION } from "./constants.mjs"
+import { LOOMY_CHAT_VERSION_EFFECTIVE } from "./constants.mjs"
 
 /** `00-<32hex trace-id>-<16hex span-id>-<2hex flags>` */
 const TRACEPARENT_RE = /^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/
@@ -106,7 +106,7 @@ export function chatTracingHeaders(input = {}) {
     TurnId: msgId,
     "X-Loomy-Request-Purpose": purpose,
     InvokeOrigin: invokeOrigin,
-    "loomy-version": LOOMY_CHAT_VERSION,
+    "loomy-version": LOOMY_CHAT_VERSION_EFFECTIVE,
     // 会话亲和（官方 opencode 路径必带）—— 直接决定前缀缓存能否命中
     ...(affinity ? { "x-session-affinity": affinity } : {}),
   }

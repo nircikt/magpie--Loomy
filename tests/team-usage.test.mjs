@@ -3,6 +3,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 
 import { LoomyAuthPlugin } from "../index.mjs"
+import { clearTeamIdentityCache } from "../src/api.mjs"
 import { readUsage, publicUsage, quotaToRemember, exhausted, clearUsageCache } from "../src/usage.mjs"
 import { chatFetch } from "../src/chat.mjs"
 
@@ -209,6 +210,17 @@ test("不同登录态的团队余额缓存互不串号", async () => {
   assert.equal(second.calls.length, 2)
 })
 
+test("usage 缓存 miss 时复用团队身份短缓存，不重复打 identity", async () => {
+  clearUsageCache()
+  const { fetcher, calls } = stub()
+  const cred = credential()
+  await readUsage(cred, { now: NOW, fetcher })
+  clearUsageCache()
+  const value = await readUsage(cred, { now: NOW + 1000, fetcher })
+  assert.equal(value.plan, "团队 · 示例团队")
+  assert.equal(calls.filter((c) => c.path === "/api/v1/user/identity").length, 1, "身份短缓存生效")
+})
+
 test("身份/团队余额查询的过期信封原样标记 expired，不掩盖成个人模式", async () => {
   for (const path of ["/api/v1/user/identity", "/api/v1/team-points/balance"]) {
     const { fetcher, calls } = stub({ [path]: () => json({}, "100002") })
@@ -243,6 +255,7 @@ test("成功缓存有界，过期后跟随服务端切换为个人模式", async
   inTeam = false
   assert.equal((await readUsage(cred, { now: NOW + 1000, fetcher })).plan, "团队 · 示例团队")
   assert.equal(calls.length, 2)
+  clearTeamIdentityCache()
   const personal = await readUsage(cred, { now: NOW + 60001, fetcher })
   assert.equal(personal.plan, "个人")
   assert.equal(personal.balance, "0 积分")
@@ -258,6 +271,7 @@ test("跨北京时间零点不沿用 60 秒缓存里的昨日 spent", async () =
   const before = Date.parse("2026-11-23T23:59:59+08:00")
   assert.equal(exhausted(await readUsage(cred, { now: before, fetcher })), true)
   cycle = "2026-11-24"
+  clearTeamIdentityCache()
   assert.equal(exhausted(await readUsage(cred, { now: before + 2000, fetcher })), false)
   assert.equal(calls.length, 4)
 })

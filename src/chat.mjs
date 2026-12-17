@@ -26,7 +26,7 @@
 
 import { _pure } from "./pure.mjs"
 import { assertUpstream, redact } from "./hardening.mjs"
-import { CHAT_TIMEOUT_MS, CLIENT_UA, ERROR_CODES, configuredProxy } from "./constants.mjs"
+import { CHAT_TIMEOUT_MS, CLIENT_UA_EFFECTIVE, ERROR_CODES, configuredProxy } from "./constants.mjs"
 import { stripOfficialSoulPrompt } from "./prompt.mjs"
 import { slimChatBody } from "./body-slim.mjs"
 import { chatTracingHeaders } from "./tracing.mjs"
@@ -203,7 +203,7 @@ export async function chatFetch({ input, init, credential, session, usageValue, 
   }
   baseHeaders.set("token", session)
   baseHeaders.set("Authorization", `Bearer ${session}`)
-  baseHeaders.set("user-agent", CLIENT_UA)
+  baseHeaders.set("user-agent", CLIENT_UA_EFFECTIVE)
   if (bodyText) baseHeaders.set("Content-Type", "application/json")
 
   // 官方客户端 0.9.39 的追踪头（逆向见 `src/tracing.mjs` 顶部）：

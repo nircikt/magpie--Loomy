@@ -21,12 +21,13 @@ test.after(() => {
 const A = "a".repeat(32)
 const B = "b".repeat(32)
 
-test("LOOMY_INVITE_STORE 不能把写盘位置指到插件数据目录之外", () => {
+test("邀请码库固定落在插件数据目录内，不受环境变量改写", () => {
   const previous = process.env.LOOMY_INVITE_STORE
   const outside = join(tmpdir(), "loomy-invite-escape.json")
   try {
     process.env.LOOMY_INVITE_STORE = outside
     assert.notEqual(storePath(), outside)
+    assert.match(storePath(), /magpie-plugin-loomy-auth[\\/]invites\.json$/)
   } finally {
     if (previous === undefined) delete process.env.LOOMY_INVITE_STORE
     else process.env.LOOMY_INVITE_STORE = previous

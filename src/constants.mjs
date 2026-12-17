@@ -35,6 +35,15 @@ export const USAGE_CACHE_TTL_MS = 60_000
 export const USAGE_FAIL_TTL_MS = 5_000
 
 /**
+ * 团队身份的短缓存：usage 每次 cache miss 不必再连打 identity + balance 两个端点。
+ *
+ * 用户可以在客户端切团队，所以 TTL 必须短；60 秒与 usage 缓存同寿命，
+ * 但切换后下一次 usage 最多 60 秒才感知。团队模式切换走 team-mode 控制器，
+ * 它会显式清 usage 缓存，这里不需要更长 TTL。
+ */
+export const TEAM_IDENTITY_CACHE_TTL_MS = 60_000
+
+/**
  * 请求热路径容忍的读数陈旧度（`hotUsage`）。
  *
  * ⚠ 热路径**不发请求**，只读卡片缓存；这个值决定「多旧还算数」。
@@ -134,6 +143,19 @@ export const CLIENT_VERSION = "1.0.0"
  *   客户端升级后这里要跟着改；改错不会报错，只会让上游看到的客户端版本对不上。
  */
 export const LOOMY_CHAT_VERSION = "0.9.39"
+
+/**
+ * 可被环境覆盖的协议真值，便于上游客户端升级后无需改源码。
+ * 未设置时仍用当前已实测的 0.9.39 / Loomy desktop UA / 1.0.0。
+ */
+function envTrim(name, fallback) {
+  const value = typeof process.env[name] === "string" ? process.env[name].trim() : ""
+  return value || fallback
+}
+
+export const CLIENT_UA_EFFECTIVE = envTrim("LOOMY_CLIENT_UA", CLIENT_UA)
+export const CLIENT_VERSION_EFFECTIVE = envTrim("LOOMY_CLIENT_VERSION", CLIENT_VERSION)
+export const LOOMY_CHAT_VERSION_EFFECTIVE = envTrim("LOOMY_CHAT_VERSION_OVERRIDE", LOOMY_CHAT_VERSION)
 
 function trim(v) {
   return typeof v === "string" ? v.trim().replace(/\/+$/, "") : ""

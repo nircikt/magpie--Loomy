@@ -3,6 +3,10 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.5.2 — 2026-12-18
+
+补齐上一轮剩余项：团队身份增加 60 秒短缓存，减少 usage 缓存过期后的重复 identity 请求；模型输出 `defaultEffort`；邀请码库固定写入插件数据目录，不再接受 `LOOMY_INVITE_STORE` 路径覆盖；协议真值增加环境变量覆盖入口，当前 `latest.yml` 仍确认为官方客户端 0.9.39，默认值不变。
+
 ## 0.5.1 — 2026-12-18
 
 统一错误体解析：`error.message` / `error.desc` / `desc` / `message` / `msg` 现在走同一套字段，too-long 改写、图片格式重发与忙/没钱分类不再各认一套；错误信封缺少 `error.type` 时仍按锚定的 message 触发图片重发。模型能力兼容 `tool_calling` 别名；多账号团队开关改为跟随最近同步的账号；`LOOMY_INVITE_STORE` 只允许指向插件数据目录内。
