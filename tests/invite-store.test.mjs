@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-import { inviteCandidates, loadInviteStore, ownerTag, rememberInviteCodes } from "../src/invite-store.mjs"
+import { inviteCandidates, loadInviteStore, ownerTag, rememberInviteCodes, storePath } from "../src/invite-store.mjs"
 
 // ⚠ 临时目录必须登记后统一删：以前每次跑测试都往 %TEMP% 里扔几十个空 loomy-invite-* 目录，
 //   跑十轮就是几百个，谁也不管。
@@ -20,6 +20,18 @@ test.after(() => {
 })
 const A = "a".repeat(32)
 const B = "b".repeat(32)
+
+test("LOOMY_INVITE_STORE 不能把写盘位置指到插件数据目录之外", () => {
+  const previous = process.env.LOOMY_INVITE_STORE
+  const outside = join(tmpdir(), "loomy-invite-escape.json")
+  try {
+    process.env.LOOMY_INVITE_STORE = outside
+    assert.notEqual(storePath(), outside)
+  } finally {
+    if (previous === undefined) delete process.env.LOOMY_INVITE_STORE
+    else process.env.LOOMY_INVITE_STORE = previous
+  }
+})
 
 test("记住的码能被读回来，并按 code 去重", () => {
   const path = tmp()

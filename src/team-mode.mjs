@@ -11,6 +11,8 @@ const joined = (data) => Array.isArray(data?.teams)
 export function resetTeamModeState() {
   globalThis[Symbol.for("loomy.teamMode.accounts")]?.clear()
   globalThis[Symbol.for("loomy.teamMode.inflight")]?.clear()
+  const seq = globalThis[Symbol.for("loomy.teamMode.seq")]
+  if (seq) seq.n = 0
 }
 
 export function createTeamModeController({ readOption }) {
@@ -20,8 +22,14 @@ export function createTeamModeController({ readOption }) {
   //   最长 CATALOG_TTL（坑 #22 的同族复发）。两边同寿命才一致。
   const accounts = (globalThis[Symbol.for("loomy.teamMode.accounts")] ??= new Map())
   const inFlight = (globalThis[Symbol.for("loomy.teamMode.inflight")] ??= new Map())
+  const seq = (globalThis[Symbol.for("loomy.teamMode.seq")] ??= { n: 0 })
+  const stamp = () => { seq.n += 1; return seq.n }
   function options() {
-    const account = [...accounts.values()].find(a => a.teams.length)
+    // 宿主 options 是插件级、没有 account 参数；用最近同步的账号作为最接近的近似。
+    // 真正的按账号开关需要宿主提供 account 维度，不能在这里假装有。
+    const account = [...accounts.values()]
+      .filter(a => a.teams.length)
+      .sort((a, b) => (b.seq ?? 0) - (a.seq ?? 0))[0]
     if (!account) return []
     return [{
       key: "team_mode", label: "积分账户", offLabel: "个人", onLabel: "团队",
@@ -40,7 +48,7 @@ export function createTeamModeController({ readOption }) {
       ?? teams[0]?.teamId
     let changed = !!previous && previous.current !== current
     if (!teams.length) {
-      accounts.set(key, { teams, current, target, optionOn: !!current })
+      accounts.set(key, { teams, current, target, optionOn: !!current, seq: stamp() })
       return changed
     }
     // ⚠ 第一次观察只记录、绝不下发切换。
@@ -58,19 +66,19 @@ export function createTeamModeController({ readOption }) {
     const firstObservation = !previous || !previous.teams.length
     const optionOn = firstObservation ? !!current : readOption() === true
     if (!previous || previous.optionOn === optionOn) {
-      accounts.set(key, { teams, current, target, optionOn })
+      accounts.set(key, { teams, current, target, optionOn, seq: stamp() })
       return changed
     }
     const desired = optionOn ? target : ""
     if (current === desired) {
-      accounts.set(key, { teams, current, target, optionOn })
+      accounts.set(key, { teams, current, target, optionOn, seq: stamp() })
       return changed
     }
     await setCurrentTeam(credential.session, desired, fetcher)
     const verified = await fetchTeamContext(credential.session, fetcher)
     // 失败时不落 optionOn：宿主读数仍是新值，下一次 sync 会重试。
     if (currentId(verified) !== desired) throw new Error("积分账户切换未生效，请重试")
-    accounts.set(key, { teams: joined(verified), current: desired, target, optionOn })
+    accounts.set(key, { teams: joined(verified), current: desired, target, optionOn, seq: stamp() })
     return true
   }
   const keyOf = (credential) => createHash("sha256").update(credential.uid || credential.session).digest("hex")

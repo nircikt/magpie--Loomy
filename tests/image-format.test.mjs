@@ -167,6 +167,17 @@ test("dashscope 那句「暂不支持该图片格式」同样触发重发", asyn
   assert.equal(res.status, 200)
 })
 
+test("错误信封省略 error.type 时仍按 message 重发一次", async (t) => {
+  const noType = JSON.stringify({
+    error: { message: "请求有误，请重试；若多次出现请更新应用版本" },
+  })
+  const calls = stubFetch(t, [jsonReply(400, noType), sseReply()])
+  const res = await chat(imageBody("GLM-5.3-Flash"))
+  assert.equal(calls.length, 2, "message 已锚定开头，缺 type 不应阻止重发")
+  assert.match(calls[1].body, /<image_base64>/)
+  assert.equal(res.status, 200)
+})
+
 // ── ③ 不该重发的一次都不多发 ─────────────────────────────────────────
 
 test("400 但 body 里没有图片 → 不重发，原 400 原样交回", async (t) => {

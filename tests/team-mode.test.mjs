@@ -146,6 +146,15 @@ test("多账号隔离团队目标", async () => {
   await s.controller.sync(credential("two"), s.fetcher) // 只有账号二被拨到团队
   assert.equal(s.current, "other")
 })
+test("多账号 options 跟随最近同步的账号，而不是 Map 插入顺序", async () => {
+  const s = setup()
+  s.selected = false
+  await s.controller.sync(credential("one"), s.fetcher)
+  s.current = ""
+  s.teams = [{ teamId: "other", status: "active" }]
+  await s.controller.sync(credential("two"), s.fetcher)
+  assert.equal(s.controller.options()[0].default, false, "最近同步的是账号二（个人），不能显示账号一的团队状态")
+})
 test("旧宿主隐藏设置，不新增登录方式", async () => {
   const p = await LoomyAuthPlugin({})
   assert.deepEqual(p.auth.options, [])

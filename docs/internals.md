@@ -140,7 +140,7 @@
 |---|---|
 | 存什么 | `{ version, entries: [{ code, owner, at }] }`；`owner` 是 session 的 sha256 前 12 位 |
 | 不存什么 | **session 本身**、手机号、任何凭据 |
-| 位置 | `%APPDATA%\magpie-plugin-loomy-auth\invites.json`（非 Windows 为 `~/.config/...`），`LOOMY_INVITE_STORE` 可覆盖 |
+| 位置 | `%APPDATA%\magpie-plugin-loomy-auth\invites.json`（非 Windows 为 `~/.config/...`），`LOOMY_INVITE_STORE` 只允许在插件数据目录内覆盖 |
 | 写入时机 | 每次登录 / 选码时查到自己的码就记一条（按 code 去重，最多 200 条，90 天过期） |
 | 读取时机 | `collectInviteCandidates()`：排除 `owner` 等于自己的那条（不能自己邀请自己） |
 | 失败策略 | 读不到 / 写不进 / 文件损坏 ⇒ 当空库，登录流程不受影响 |

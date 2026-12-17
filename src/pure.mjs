@@ -461,9 +461,10 @@ function parseModels(payload) {
     const reasoning = caps?.reasoning === true || efforts.length > 0
       ? true
       : (caps?.reasoning === false ? false : undefined)
-    const toolCall = caps?.function_calling === true
+    const functionCalling = caps?.function_calling ?? caps?.tool_calling
+    const toolCall = functionCalling === true
       ? true
-      : (caps?.function_calling === false ? false : undefined)
+      : (functionCalling === false ? false : undefined)
     const images = caps && (caps.vision !== undefined || Array.isArray(caps.input_modalities))
       ? (caps.vision === true || hasModality(caps.input_modalities, "image"))
       : undefined

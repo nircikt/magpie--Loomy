@@ -3,6 +3,10 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.5.1 — 2026-12-18
+
+统一错误体解析：`error.message` / `error.desc` / `desc` / `message` / `msg` 现在走同一套字段，too-long 改写、图片格式重发与忙/没钱分类不再各认一套；错误信封缺少 `error.type` 时仍按锚定的 message 触发图片重发。模型能力兼容 `tool_calling` 别名；多账号团队开关改为跟随最近同步的账号；`LOOMY_INVITE_STORE` 只允许指向插件数据目录内。
+
 ## 0.5.0 — 2026-12-18
 
 回到纯 provider 插件：移除整个 `tool` 钩子（`status` / `checkin` / `models`）以及本地文件、`open_url`、`shell_exec`、GitHub 读写推送工具桥；删除只供工具使用的 `src/store.mjs` / `src/file-bridge.mjs` / `src/github-bridge.mjs` 与对应回归测试。解析层同时收紧：上游省略能力字段时回退静态实测值，静态也没有则按「不支持工具/视觉」处理；`output.text=false` 的生成模型不再进入 chat 目录；`Retry-After: 0` 不再触发立即重试。
