@@ -30,6 +30,7 @@ import { CHAT_TIMEOUT_MS, CLIENT_UA, ERROR_CODES, configuredProxy } from "./cons
 import { stripOfficialSoulPrompt } from "./prompt.mjs"
 import { slimChatBody } from "./body-slim.mjs"
 import { chatTracingHeaders } from "./tracing.mjs"
+import { rewordErrorText, upstreamMessageOf, upstreamTextOf } from "./error-body.mjs"
 import { exhausted } from "./usage.mjs"
 import {
   BUSY_ATTEMPTS,
@@ -662,8 +663,9 @@ async function isImageFormatRefusal(response) {
   //   只做 `text.includes(文案)` 会误触发：用户把报错贴进对话、或把日志当图片喂回来时，
   //   body 里本来就含这串字（本机真实发生过 —— 本会话上下文里就有它的回声）。
   //   那时任何 400（哪怕与图片无关）都会让插件把同一个大请求再发一遍，白烧一次额度。
-  const message = payload?.error?.message
-  if (typeof payload?.error?.type !== "string" || typeof message !== "string") return false
+  if (!payload?.error || typeof payload.error !== "object") return false
+  const message = upstreamMessageOf(JSON.stringify(payload))
+  if (!message) return false
   return IMAGE_FORMAT_REFUSAL_MESSAGE.test(message.trim())
 }
 
@@ -761,17 +763,8 @@ const NOT_TOO_LONG_MAX_CHARS = 2_000_000
  */
 function messagePattern(text) {
   const tooLong = /^(内容太长(了)?|内容过长)/
-  let message = null
-  try {
-    const payload = JSON.parse(text)
-    const candidate = payload?.error?.message
-    // 有 error 信封但 message 不是字符串 ⇒ 不是「上游在说这句话」
-    if (typeof candidate !== "string") return null
-    message = candidate.trim()
-  } catch {
-    // 不是 JSON：整份当消息文本（上游偶尔直接回纯文本错误）
-    message = text.trim()
-  }
+  const message = upstreamMessageOf(text)
+  if (!message) return null
   // 锚定开头：回声出现在正文中间的不算
   if (tooLong.test(message)) return TOO_LONG_SAID
   if (IMAGE_FORMAT_REFUSAL_MESSAGE.test(message)) return GENERIC_OVERFLOW_SAID
@@ -787,17 +780,6 @@ function messagePattern(text) {
  *   失败（正是本改写要防的灾难）。JSON 信封：只改 message 字段后重新序列化；
  *   纯文本错误体：整份即 message，替换第一处（messagePattern 已锚定开头）。
  */
-function rewordUpstreamMessage(text, said) {
-  try {
-    const payload = JSON.parse(text)
-    if (typeof payload?.error?.message === "string") {
-      payload.error.message = payload.error.message.replace(said, TOO_LONG_REWORDED)
-      return JSON.stringify(payload)
-    }
-  } catch { /* 非 JSON：按纯文本处理 */ }
-  return text.replace(said, TOO_LONG_REWORDED)
-}
-
 /**
  * 处理「内容太长了」的 400/413/422：
  *   · 请求体不大 → 502（让 magpie 换号重试）
@@ -824,7 +806,7 @@ async function rewriteTooLongRefusal(response, requestChars = 0) {
 
   // 请求体远小于上限 ⇒ 这不是长度问题，是上游的瞬时错误（过载时它就这么说）
   const momentary = requestChars > 0 && requestChars < NOT_TOO_LONG_MAX_CHARS
-  const rewritten = momentary ? text : rewordUpstreamMessage(text, said)
+  const rewritten = momentary ? text : (rewordErrorText(text, said, TOO_LONG_REWORDED) ?? text)
   // 上游错误体可能回声 session/手机号 → 脱敏后再交回（docs/security.md §1）
   const safe = redact(rewritten)
   const outStatus = momentary ? 502 : status
@@ -979,16 +961,7 @@ async function readErrorStream(reader) {
  * 由调用方补一句自己的话（不许把「服务异常」这种空话当 message —— R7）。
  */
 function upstreamSaid(text) {
-  const raw = String(text ?? "").trim()
-  if (!raw) return ""
-  try {
-    const payload = JSON.parse(raw)
-    const candidate = payload?.error?.message ?? payload?.desc ?? payload?.message ?? payload?.msg
-    if (typeof candidate === "string" && candidate.trim()) return candidate.trim().slice(0, 300)
-  } catch {
-    // 非 JSON：整份当消息
-  }
-  return raw.slice(0, 300)
+  return upstreamTextOf(text).slice(0, 300)
 }
 
 /**

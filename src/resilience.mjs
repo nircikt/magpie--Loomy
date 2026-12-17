@@ -40,6 +40,8 @@
 //
 // 这三个都有上限：一次用户请求不能因为「上游忙」被插件拖成几分钟。
 
+import { upstreamTextOf } from "./error-body.mjs"
+
 const num = (value, fallback) => {
   if (typeof value === "number") return Number.isFinite(value) ? value : fallback
   if (typeof value === "string" && value.trim() !== "") {
@@ -110,16 +112,7 @@ const MACHINE_MONEY_RE =
  * 整份原文（机器标记与 HTML 文案仍要命中）。
  */
 function vendorTextOf(text) {
-  const t = String(text ?? "")
-  try {
-    const payload = JSON.parse(t)
-    if (payload && typeof payload === "object") {
-      const parts = [payload?.error?.message, payload?.desc, payload?.message, payload?.msg]
-        .filter((x) => typeof x === "string" && x.trim())
-      if (parts.length) return parts.join("\n")
-    }
-  } catch { /* 非 JSON：整份原文 */ }
-  return t
+  return upstreamTextOf(text)
 }
 
 /**

@@ -35,7 +35,7 @@
 
 `src/invite-store.mjs` 会写一个小 JSON：**只有邀请码 + 归属指纹**（session 的 sha256 前 12 位），
 **没有 session**。指纹只用于「别自己邀请自己」，不可逆推凭据。
-目录：`%APPDATA%\magpie-plugin-loomy-auth\invites.json`，可用 `LOOMY_INVITE_STORE` 覆盖。
+目录：`%APPDATA%\magpie-plugin-loomy-auth\invites.json`；`LOOMY_INVITE_STORE` 只用于在插件数据目录内改文件名/子路径，指到目录外会被忽略。
 判据：`grep -n "writeFileSync" src/` 只应出现在这个模块里。
 
 ## 4. 请求形状最小化

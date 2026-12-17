@@ -107,6 +107,18 @@ test("只说「内容过长」的变体同样命中", async () => {
   assert.ok(out)
   assert.match(await out.text(), MAGPIE_TOO_LONG_ZH)
 })
+
+test("顶层 message / desc 与 error.desc 也走同一套识别与改写", async () => {
+  for (const payload of [
+    { message: VENDOR_TEXT },
+    { desc: VENDOR_TEXT },
+    { error: { desc: VENDOR_TEXT } },
+  ]) {
+    const out = await rewriteTooLongRefusal(jsonResponse(400, payload))
+    assert.ok(out, `${JSON.stringify(payload)} 应当被识别`)
+    assert.match(await out.text(), MAGPIE_TOO_LONG_ZH)
+  }
+})
 // ── 分流：请求体大小决定这是「真超长」还是「上游瞬时错误」 ──────────────────
 //
 // 判据（2026-10-30 实测）：同一天里 838,400 token 的请求成功、373,924 token 的

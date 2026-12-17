@@ -232,6 +232,10 @@ test("活目录：上游省略 capabilities 时回退静态能力；静态也没
       reasoning_efforts: [],
       capabilities: undefined,
     }),
+    upstreamRow("alias-tools", "Alias Tools", {
+      reasoning_efforts: [],
+      capabilities: { tool_calling: true },
+    }),
   ])
   const models = await liveModels("S-offline-no-caps", staticModels(), fetcher)
 
@@ -248,6 +252,7 @@ test("活目录：上游省略 capabilities 时回退静态能力；静态也没
   // 静态也没有的未知模型：保守按不支持
   assert.equal(models["brand-new"].capabilities.toolcall, false)
   assert.equal(models["brand-new"].capabilities.attachment, false)
+  assert.equal(models["alias-tools"].capabilities.toolcall, true, "兼容 tool_calling 别名")
 })
 
 test("活目录：type=chat 但 capabilities.output.text=false 的生成模型仍被过滤", async () => {
