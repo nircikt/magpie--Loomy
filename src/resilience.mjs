@@ -219,7 +219,10 @@ export function retryAfterMs(response, now = Date.now()) {
   if (header == null) return undefined
   const raw = String(header).trim()
   if (!raw) return undefined
-  if (/^\d+$/.test(raw)) return Number(raw) * 1000
+  if (/^\d+$/.test(raw)) {
+    const seconds = Number(raw)
+    return seconds > 0 ? seconds * 1000 : undefined
+  }
   const at = Date.parse(raw)
   if (!Number.isFinite(at)) return undefined
   // A past / zero date (e.g. a malformed "-5" parsed as a past year) must fall back to the

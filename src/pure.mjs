@@ -451,20 +451,35 @@ function parseModels(payload) {
     // 就该被踢出 chat 列表，这里在解析层直接过滤（2026-12-10 实测目录）。
     const outputModalities = Array.isArray(caps?.output_modalities) ? caps.output_modalities : undefined
     if (outputModalities && !outputModalities.some((v) => String(v).toLowerCase() === "text")) continue
+    if (caps?.output?.text === false) continue
     const [name, rate] = splitRateSuffix(typeof row?.name === "string" && row.name.trim() ? row.name : id)
     const efforts = Array.isArray(row?.reasoning_efforts)
       ? row.reasoning_efforts.filter((e) => typeof e === "string" && e.trim() !== "")
       : []
+    // 上游省略能力字段时返回 undefined，让 modelShape 回退静态表的实测值；
+    // 不能默认成 true —— 那会把「未知」伪装成「支持工具/视觉」。
+    const reasoning = caps?.reasoning === true || efforts.length > 0
+      ? true
+      : (caps?.reasoning === false ? false : undefined)
+    const toolCall = caps?.function_calling === true
+      ? true
+      : (caps?.function_calling === false ? false : undefined)
+    const images = caps && (caps.vision !== undefined || Array.isArray(caps.input_modalities))
+      ? (caps.vision === true || hasModality(caps.input_modalities, "image"))
+      : undefined
+    const video = caps && Array.isArray(caps.input_modalities)
+      ? hasModality(caps.input_modalities, "video")
+      : undefined
 
     out.push({
       id,
       name: name || id,
       context: positive(row?.context_length) ?? positive(row?.context_window) ?? positive(row?.max_input_tokens),
       output: positive(row?.max_output_tokens) ?? positive(row?.max_completion_tokens),
-      reasoning: caps?.reasoning === true || efforts.length > 0,
-      toolCall: caps?.function_calling !== false,
-      images: caps?.vision === true || hasModality(caps?.input_modalities, "image"),
-      video: hasModality(caps?.input_modalities, "video"),
+      reasoning,
+      toolCall,
+      images,
+      video,
       efforts,
       defaultEffort:
         typeof row?.default_reasoning_effort === "string" ? row.default_reasoning_effort : undefined,
@@ -496,6 +511,14 @@ function positive(v) {
  */
 function modelShape(m, base = {}) {
   const efforts = m.efforts ?? []
+  const baseCaps = base?.capabilities ?? {}
+  const reasoning = m.reasoning ?? baseCaps.reasoning ?? false
+  const toolCall = m.toolCall ?? baseCaps.toolcall ?? base?.toolcall ?? base?.tool_call ?? false
+  const images = m.images ?? baseCaps.attachment ?? base?.attachment ?? false
+  const video = m.video ?? baseCaps.input?.video ?? false
+  const effortNames = efforts.length
+    ? efforts
+    : (base?.variants && Object.keys(base.variants).length ? Object.keys(base.variants) : ["low", "medium", "high"])
   const shape = {
     ...base,
     id: m.id,
@@ -507,27 +530,33 @@ function modelShape(m, base = {}) {
       output: m.output ?? base?.limit?.output ?? 0,
     },
     capabilities: {
+      ...baseCaps,
       temperature: true,
-      reasoning: !!m.reasoning,
-      attachment: !!m.images,
-      toolcall: m.toolCall !== false,
-      input: { text: true, image: !!m.images, audio: false, video: !!m.video, pdf: false },
-      output: { text: true, image: false, audio: false, video: false, pdf: false },
+      reasoning: !!reasoning,
+      attachment: !!images,
+      toolcall: toolCall,
+      input: {
+        ...(baseCaps.input ?? {}),
+        text: true,
+        image: !!images,
+        audio: baseCaps.input?.audio ?? false,
+        video: !!video,
+        pdf: baseCaps.input?.pdf ?? false,
+      },
+      output: { ...(baseCaps.output ?? {}), text: true, image: false, audio: false, video: false, pdf: false },
       interleaved: false,
     },
     // 契约 §P4.2 双写：provider.models 读顶层 toolcall，config 静态读顶层 tool_call；
     // 只写 capabilities.toolcall 在部分宿主路径会静默关工具。modalities/attachment
     // 是 config 静态形态的能力声明，与 capabilities 并存（宿主按位置各取所需）。
-    toolcall: m.toolCall !== false,
-    tool_call: m.toolCall !== false,
-    attachment: !!m.images,
+    toolcall: toolCall,
+    tool_call: toolCall,
+    attachment: !!images,
     modalities: {
-      input: ["text", ...(m.images ? ["image"] : []), ...(m.video ? ["video"] : [])],
+      input: ["text", ...(images ? ["image"] : []), ...(video ? ["video"] : [])],
       output: ["text"],
     },
-    variants: m.reasoning
-      ? Object.fromEntries((efforts.length ? efforts : ["low", "medium", "high"]).map((e) => [e, {}]))
-      : {},
+    variants: reasoning ? Object.fromEntries(effortNames.map((e) => [e, {}])) : {},
   }
   // 上游 2026-12-10 起展示名不再带 `(x2.0)` 后缀 → parseModels 拿不到 rate。
   // 静态表是逐模型实测过的倍率，上游不给时沿用它；两者都没有就不画倍率。
