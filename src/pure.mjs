@@ -452,7 +452,17 @@ function parseModels(payload) {
     const outputModalities = Array.isArray(caps?.output_modalities) ? caps.output_modalities : undefined
     if (outputModalities && !outputModalities.some((v) => String(v).toLowerCase() === "text")) continue
     if (caps?.output?.text === false) continue
-    const [name, rate] = splitRateSuffix(typeof row?.name === "string" && row.name.trim() ? row.name : id)
+    // 倍率来源优先级（2026-12-24 实测）：
+    //   ① 桌面端目录行自带的 `display_multiplier`（`/api/v1/desktop/models`，
+    //      如 DeepSeek V4.1 Flash 1214 = 2、Hy4 Flash = 0.5）；
+    //   ② 展示名尾部 `(xN.N)` / `（xN.N）`（旧版 `/api/v1/models` 仍可能带）；
+    //   ③ 都没有 → undefined（`modelShape` 再回退静态表实测值）。
+    const name = typeof row?.name === "string" && row.name.trim() ? row.name : id
+    const [cleanName, suffix] = splitRateSuffix(name)
+    const displayMultiplier = readDisplayMultiplier(row?.display_multiplier)
+    const rate = displayMultiplier !== undefined
+      ? `x${Number.isInteger(displayMultiplier) ? displayMultiplier.toFixed(1) : displayMultiplier}`
+      : suffix
     const efforts = Array.isArray(row?.reasoning_efforts)
       ? row.reasoning_efforts.filter((e) => typeof e === "string" && e.trim() !== "")
       : []
@@ -474,7 +484,7 @@ function parseModels(payload) {
 
     out.push({
       id,
-      name: name || id,
+      name: cleanName || id,
       context: positive(row?.context_length) ?? positive(row?.context_window) ?? positive(row?.max_input_tokens),
       output: positive(row?.max_output_tokens) ?? positive(row?.max_completion_tokens),
       reasoning,
@@ -489,6 +499,20 @@ function parseModels(payload) {
     })
   }
   return out
+}
+
+/**
+ * 桌面端目录行自带的倍率（`display_multiplier`，2026-12-24 实测
+ * `/api/v1/desktop/models`）。只认正数与「正数字符串」；0 / 空 / 非法一律
+ * undefined —— 0 是「没给」，不能被当成「免费」写进 `rate`。
+ */
+function readDisplayMultiplier(value) {
+  if (typeof value === "number") return Number.isFinite(value) && value > 0 ? value : undefined
+  if (typeof value === "string") {
+    const n = Number(value.trim())
+    return Number.isFinite(n) && n > 0 ? n : undefined
+  }
+  return undefined
 }
 
 function hasModality(list, want) {

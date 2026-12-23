@@ -148,7 +148,7 @@ test("静态表：改 DeepSeek 不许顺手动别的条目（回归护栏）", (
   for (const id of others) assert.ok(models[id], `静态表少了 ${id}`)
   assert.ok(Object.keys(models).length >= 10, `模型太少：${Object.keys(models).length}`)
   assert.equal(models["Kimi-k2.6"].limit.context, 262_144)
-  assert.equal(models["spark-x2.6"].free, false, "2026-11-20 起 Spark-X2.6 是 x2.5 收费（上游默认模型），标免费会让 Free-first 白烧积分")
+  assert.equal(models["spark-x2.6"].free, false, "Spark-X2.6 已收费（2026-12-24 桌面端倍率 x1.0），标免费会让 Free-first 白烧积分")
   assert.equal("Hy-Image-3.5-preview" in models, false, "image 型条目不许进对话目录")
 })
 
@@ -178,9 +178,10 @@ test("活目录：上游同时下发裸名与 dated 时，裸名被过滤、date
 
   // 同一次拉取里别的模型不受影响
   assert.equal(models["Kimi-k2.6"].limit.context, 262_144)
-  // 真的只打了一次目录端点（离线 fetcher 会拒绝别的 URL）
-  assert.equal(fetcher.calls.length, 1)
-  assert.match(fetcher.calls[0].url, /\/api\/v1\/models$/)
+  // 先试桌面端倍率目录（离线 fetcher 只放行旧端点 → 静默回退），旧目录只打一次
+  assert.equal(fetcher.calls.length, 2)
+  assert.match(fetcher.calls[0].url, /\/api\/v1\/desktop\/models$/)
+  assert.match(fetcher.calls[1].url, /\/api\/v1\/models$/)
 })
 
 test("活目录：上游只回 dated 时原样保留，且不会凭空生出裸名", async () => {

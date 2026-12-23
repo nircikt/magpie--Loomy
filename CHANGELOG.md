@@ -3,6 +3,10 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.5.5 — 2026-12-24
+
+最新模型（deepseek-v4.1-flash-1214 / Hy4-Flash / qwen3.8-flash 等）不再从展示名后缀读倍率：上游 2026-12 起把倍率迁到桌面端目录 `GET /api/v1/desktop/models` 的 `display_multiplier`（实测 1214 = x2.0、Hy4-Flash = x0.5、spark-x2.6 = x1.0、qwen3.8-flash = x1.0、GLM-5.3-Flash = x0.8）。插件改为优先读桌面端目录的倍率，拿不到再回退旧 `/api/v1/models` 的名字后缀与静态实测表；静态表同步为 12-24 复核值并补入 1214，最新模型不再空着倍率。
+
 ## 0.5.4 — 2026-12-24
 
 修复「账号仍然有效却被要求重新登录」：Loomy 登录请求里的 `expire=1209600` 只是客户端向账号服务声明的期望值，服务端既不回传过期时间也不按 14 天强制失效（实测 30 天前的 session 仍能正常读余额和模型目录）。原插件据此伪造 `expires: Date.now() + 14d`，又声明了恒返回 `undefined` 的 `auth.refresh` / `refreshLead`，宿主在到期后把有效账号判成 `lapsed` 并反复弹「需要重新登录」。现在两条登录方式都上报 `expires: 0`（宿主约定「凭据无过期时间」）、移除无意义的 `refresh` / `refreshLead`，真实失效仍由上游 `020002`/`100002` 触发 `signIn:"expired"`；粘贴 session 登录同时改为标准 oauth `callback` 形状，CLI 与 GUI 都能完成。
