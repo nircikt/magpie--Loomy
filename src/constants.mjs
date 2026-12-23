@@ -17,8 +17,21 @@ export const XFYUN_ACCOUNT_BASE = "https://account.xfinfr.com"
 
 export const NPM = "@ai-sdk/openai-compatible"
 
-/** Loomy 无续期接口：会话固定 14 天（上游 expire=14d），到期只能重登。 */
-export const SESSION_TTL_MS = 14 * 24 * 3600_000
+/**
+ * Loomy session 没有服务端 TTL，也没有续期接口。
+ *
+ * 登录请求里的 `expire: 1209600`（14 天）是**客户端向账号服务声明的期望值**，
+ * 服务端不回传过期时间、也不按它强制失效：本机实测 2026-11-24 签发的 session
+ * 到 2026-12-24（30 天）仍能正常读 `/api/v1/points/balance` 与 `/api/v1/models`。
+ * 官方客户端的 `auth-session.json` 同样没有 expiresIn / refreshToken 字段。
+ *
+ * 因此给 magpie 的凭据**不能**用 `Date.now() + 14d` 伪造一个 expires（更不许
+ * 同时声明 `auth.refresh` 却返回 undefined）——宿主会按 14 天把仍然有效的账号
+ * 判成 `lapsed · sign in again`，并每 2 分钟重复弹「需要重新登录」。
+ * `expires: 0` 是宿主表达「凭据无过期时间」的约定值；真实失效由上游错误码
+ * `020002`/`100002` 触发 `signIn:"expired"` 来如实标记。
+ */
+export const NO_EXPIRY = 0
 
 /** 模型目录进程内缓存 */
 export const CATALOG_TTL_MS = 10 * 60_000

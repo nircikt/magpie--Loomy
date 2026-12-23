@@ -61,11 +61,12 @@ test("_internal 里没有函数堆在顶层（helper 必须藏在数据对象或
 
 // ── ② 九项钩子 ──────────────────────────────────────────────────────
 
-test("九项钩子齐全", async () => {
+test("八项钩子齐全（无续期钩子：Loomy session 无服务端 TTL，expires:0）", async () => {
   const plugin = await LoomyAuthPlugin({ client: {}, directory: undefined })
   assert.equal(typeof plugin.config, "function")
   assert.ok(plugin.auth && typeof plugin.auth === "object")
-  assert.equal(typeof plugin.auth.refresh, "function")
+  assert.equal(plugin.auth.refresh, undefined, "无续期接口时不许声明空 refresh —— 宿主会反复判 lapsed")
+  assert.equal(plugin.auth.refreshLead, undefined)
   assert.equal(typeof plugin.auth.loader, "function")
   assert.equal(typeof plugin.auth.usage, "function")
   assert.equal(typeof plugin.auth.checkin, "function")

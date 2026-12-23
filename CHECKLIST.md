@@ -39,9 +39,11 @@
       判据：alreadyProcessed 时显示「今天已领」，不是「刚领到」
       出处：internals 协议要点
 
-□ 8. token 刷新有节流
-      判据：不是每次调用都打上游
-      出处：internals 协议要点
+□ 8. 不伪造续期：Loomy 无刷新端点、session 无服务端 TTL
+      判据：两条登录成功项 expires: 0，不声明 auth.refresh / refreshLead；
+            真实失效由上游 020002/100002 → signIn:"expired" 标记；
+            node --test tests/auth-expiry.test.mjs 全绿
+      出处：internals §5.1 · CHANGELOG 0.5.4
 
 □ 9. 只读当前账号作用域
       判据：getAuth() 拿不到别的账号（inScope 隔离）

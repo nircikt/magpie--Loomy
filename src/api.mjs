@@ -488,7 +488,10 @@ export async function sendSmsCode(phone, fetcher = fetch) {
   return msgid
 }
 
-/** 验证码换 session。Loomy **没有续期接口**，这个 session 就是 14 天的全部。 */
+/**
+ * 验证码换 session。Loomy **没有续期接口**，也没有服务端返回的过期时间；
+ * `expire` 只是与官方客户端保持一致的声明参数，不代表服务端会按时失效。
+ */
 export async function loginBySmsCode(phone, code, msgid, fetcher = fetch) {
   const payload = await signedPost(
     "/login/phone/checkCode",

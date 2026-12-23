@@ -118,6 +118,20 @@
 本仓库**不读**本机任何其他应用的文件（`src/desktop.mjs` 已删除），
 这也是安全加固的一部分：插件进程不碰用户磁盘上的第三方凭据。
 
+### 5.1 session 没有服务端 TTL（0.5.4 实测）
+
+`/login/phone/checkCode` 的 `param.expire = 1209600`（14 天）是**客户端向账号服务声明的期望值**，
+服务端既不回传 `expires`，也不按它强制失效：本机 2026-11-24 签发的 session 到 2026-12-24（30 天）
+读 `/api/v1/points/balance`、`/api/v1/models` 仍回 `000000`；官方客户端的 `auth-session.json`
+同样没有 `expiresIn` / `refreshToken` 字段，账号域也没有 refresh 端点。
+
+因此 0.5.3 及以前把 `expires: Date.now() + 14d` 写进凭据、并同时声明恒返回 `undefined` 的
+`auth.refresh` / `refreshLead` 是错的：宿主把两者理解为「14 天后可续期」，到期后既续不回来、
+又反复把**仍然有效**的账号判成 `lapsed · sign in again`（每 2 分钟一条 sign-in alert）。
+0.5.4 起两条登录成功项均上报 `expires: 0`（宿主约定的「凭据无过期时间」）、
+移除 `auth.refresh` / `refreshLead`；真实失效仍由上游业务码 `020002`/`100002` →
+`signIn:"expired"` 如实标记。粘贴 session 登录也改为标准 oauth `callback` 形状，CLI 与 GUI 一致。
+
 ## 6. 性能基线
 
 2026-11-23 15:5x，本机直连与经 magpie 网关：
