@@ -3,6 +3,10 @@
 > 每个版本一节，**一条一行**，说用户能感知的变化。
 > 格式与发布流程见 [magpie-plugin-scaffold](https://github.com/MYCF711/magpie-plugin-scaffold) 的 [UPDATING.md](https://github.com/MYCF711/magpie-plugin-scaffold/blob/main/UPDATING.md)。
 
+## 0.5.4 — 2026-12-24
+
+修复「账号仍然有效却被要求重新登录」：Loomy 登录请求里的 `expire=1209600` 只是客户端向账号服务声明的期望值，服务端既不回传过期时间也不按 14 天强制失效（实测 30 天前的 session 仍能正常读余额和模型目录）。原插件据此伪造 `expires: Date.now() + 14d`，又声明了恒返回 `undefined` 的 `auth.refresh` / `refreshLead`，宿主在到期后把有效账号判成 `lapsed` 并反复弹「需要重新登录」。现在两条登录方式都上报 `expires: 0`（宿主约定「凭据无过期时间」）、移除无意义的 `refresh` / `refreshLead`，真实失效仍由上游 `020002`/`100002` 触发 `signIn:"expired"`；粘贴 session 登录同时改为标准 oauth `callback` 形状，CLI 与 GUI 都能完成。
+
 ## 0.5.3 — 2026-12-18
 
 个人 / 团队积分切换改为真正的账号级卡片动作：不再声明插件级 `team_mode` 开关，也不再由后台目录刷新隐式改身份；支持 `cardActions` 的宿主会在每个账号的 usage 卡片上显示「切到团队积分 / 切到个人积分」，动作在该账号的 `getAuth()` 作用域里调用官方 `current-team` 接口并验证身份，成功后清 identity / usage 缓存。多账号互不影响，旧宿主自动隐藏该动作。

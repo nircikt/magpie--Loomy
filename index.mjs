@@ -28,7 +28,7 @@
 //
 //   ① config(cfg)                      声明 provider + 静态模型表
 //   ② auth.methods[].authorize()       三种登录（桌面端导入 / 短信 / 粘贴 session）
-//   ③ auth.refresh                      Loomy 无续期接口 —— 显式返回 undefined
+//   ③ 无续期钩子、无伪造 expires     凭据无服务端 TTL，expires: 0
 //   ④ auth.loader(getAuth, provider)    请求接管（token 双头 + 图片改写 + 额度闸）
 //   ⑤ auth.usage(getAuth, provider)     两池窗口（本插件的核心）
 //   ⑥ auth.checkin(getAuth, provider)   每日额度刷新（合法 outcome）
@@ -49,7 +49,7 @@
 // Loomy 协议要点（全部实测，2026-10-26）
 // ═══════════════════════════════════════════════════════════════════════
 //
-//   session 有效期 14 天，**没有续期接口** —— 过期只能重登（本插件不伪造 refresh）
+//   session 没有服务端 TTL，也没有续期接口 —— 只有上游明确拒绝（020002/100002）才需重登
 //   `POST /api/v1/points/first-login` 是每日额度刷新，幂等，判据是 `alreadyProcessed`
 //   `dailyQuota` / `dailyConsumed` / `dailyCycleDate` **只在这个响应里**
 //   `/api/v1/points/balance` 只回 3 个数，是读余额的最小端点
@@ -63,9 +63,9 @@ import {
   CATALOG_TTL_MS,
   ICON,
   NPM,
+  NO_EXPIRY,
   PROVIDER,
   PROVIDER_NAME,
-  SESSION_TTL_MS,
   INTEGRATION_BASE,
 } from "./src/constants.mjs"
 import { claimDailyQuota, loginBySmsCode, fetchBalances, sendSmsCode, fetchOnboarding, claimAllTasks, fetchInviteCodes, bindInviteCode, fetchActivation } from "./src/api.mjs"
@@ -417,10 +417,6 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
           },
         ]
       },
-      // Loomy 没有续期接口；这个值只影响 magpie 何时「尝试」续期，
-      // 而 refresh 恒返回 undefined，所以不会真的去续。
-      refreshLead: 60_000,
-
       // ═══ ② 登录 ═══════════════════════════════════════════════════
       methods: [
         {
@@ -464,7 +460,7 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
                   type: "success",
                   access: session,
                   refresh: "",
-                  expires: Date.now() + SESSION_TTL_MS,
+                  expires: NO_EXPIRY,
                   accountId: _pure.maskPhone(phone),
                   uid: userid,
                   phone,
@@ -495,37 +491,31 @@ export const LoomyAuthPlugin = async ({ client, magpie } = {}) => {
           authorize: async (inputs) => {
             const session = String(inputs?.session ?? "").trim()
             if (!session) return { type: "failed", error: "请粘贴 session" }
-            try {
-              await liveModels(session, {})
-            } catch {
-              return { type: "failed", error: "session 无效或已过期（拉取模型目录失败）" }
-            }
             const note = String(inputs?.note ?? "").trim()
-            const patch = await settleNewAccount(session)
             return {
-              type: "success",
-              access: session,
-              refresh: "",
-              expires: Date.now() + SESSION_TTL_MS,
-              accountId: note || `Loomy ${session.slice(-6)}`,
-              ...patch,
+              url: "",
+              method: "auto",
+              instructions: "校验粘贴的 session 并完成登录…",
+              callback: async () => {
+                try {
+                  await liveModels(session, {})
+                } catch {
+                  return { type: "failed", error: "session 无效或已过期（拉取模型目录失败）" }
+                }
+                const patch = await settleNewAccount(session)
+                return {
+                  type: "success",
+                  access: session,
+                  refresh: "",
+                  expires: NO_EXPIRY,
+                  accountId: note || `Loomy ${session.slice(-6)}`,
+                  ...patch,
+                }
+              },
             }
           },
         },
       ],
-
-      // ═══ ③ 续期 ═══════════════════════════════════════════════════
-      /**
-       * Loomy **没有续期接口**（实测：无 refresh 端点，会话固定 14 天）。
-       *
-       * 所以这里显式返回 undefined —— **不伪造 refresh_token**。
-       * 伪造的后果比过期更糟：magpie 会以为能自动续，于是把账号标记成
-       * 「可恢复」，用户永远等不到「请重新登录」的提示。
-       * 过期时由 usage / loader 打 `signIn: "expired"` 让它如实标记。
-       */
-      async refresh() {
-        return undefined
-      },
 
       // ═══ ④ 请求接管 ═══════════════════════════════════════════════
       async loader(getAuth, provider) {
