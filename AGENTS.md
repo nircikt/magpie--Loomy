@@ -76,6 +76,7 @@ curl -s "https://usemagpie.ai/api/latest?channel=stable" | grep -o '"version":"[
 | 24 | **首字变慢，或日志里每次聊天前多出 1~7 个 `/points/*` 请求** | 热路径（`loader` 的 `fetch`）**只读缓存、零请求**：`hotUsage()`；完整推导（含翻流水）只属于卡片路径 `usage()`。判据：`grep -n 'hotUsage' index.mjs` 且 rate-limit 那两条「热路径…零请求」绿 | `src/usage.mjs` · internals §6/§9 |
 | 25 | **网络抖一下，用户就看到一个 502 硬失败，宿主也不换号** | 连接层失败不许落 502（502 = 上游给了明确错误体 ⇒ 不重试）：断连/拒连 → **503** `upstream_unavailable`，超时 → **504** `upstream_timeout`。判据：rate-limit 用例「fetch failed → 503」「TimeoutError → 504」 | `src/chat.mjs` 的 `networkFailure` · ERROR-CODES R8 |
 | 26 | **账号明明还能用（余额/目录都 200），magpie 却提示「需要重新登录」，且每 2 分钟弹一次** | 登录请求的 `expire=1209600` 只是声明参数，服务端不回传过期时间也不强制失效；伪造 `expires: Date.now()+14d` 再加一个恒返回 `undefined` 的 `auth.refresh`/`refreshLead`，宿主会判 `lapsed` 并反复重弹。判据：两条登录成功项都 `expires: 0`、`auth.refresh`/`refreshLead` 均不存在、`node --test tests/auth-expiry.test.mjs` 全绿 | `src/constants.mjs` `NO_EXPIRY` · CHANGELOG 0.5.4 · `magpie accounts --json` 无 `lapsed` |
+| 27 | **最新模型（1214 / Hy4-Flash 等）倍率空着，旧模型却有** | 上游 2026-12 起 `/api/v1/models` 的展示名不再带 `(xN.N)`，倍率改由桌面端目录 `GET /api/v1/desktop/models` 的 `display_multiplier` 下发；只解析展示名后缀的新模型必然没倍率。判据：`parseModels` 优先读 `display_multiplier`（0/空不当倍率），`fetchModels` 先试桌面端目录、失败回退旧目录，`node --test tests/model-rate.test.mjs` 全绿 | `src/api.mjs` `readCatalog` · `src/pure.mjs` `readDisplayMultiplier` · CHANGELOG 0.5.5 |
 
 ---
 

@@ -132,6 +132,25 @@
 移除 `auth.refresh` / `refreshLead`；真实失效仍由上游业务码 `020002`/`100002` →
 `signIn:"expired"` 如实标记。粘贴 session 登录也改为标准 oauth `callback` 形状，CLI 与 GUI 一致。
 
+### 5.2 倍率从展示名迁到桌面端目录（0.5.5 实测）
+
+`/api/v1/models` 的 `name` 自 2026-12-10 起不再带 `(x2.0)` 后缀；2026-12-24 实测
+桌面端 2.0.2 使用的 `GET /api/v1/desktop/models`（Bearer）在每行带了
+`display_multiplier` 与 `token_pricing` / `image_pricing`：
+
+| 模型 | display_multiplier | 备注 |
+|---|---|---|
+| `spark-x2.6` | 1 | 默认模型，不再是 x2.5 |
+| `deepseek-v4.1-flash-1214` | 2 | 推荐模型，2026-12-14 新快照 |
+| `Hy4-Flash` | 0.5 | |
+| `GLM-5.3-Flash` | 0.8 | |
+| `qwen3.8-flash` | 1 | |
+| `auto` / 图像 / 视频 | 1 | 展示倍率，chat 目录按 output_modalities 过滤 |
+
+`fetchModels` 先读桌面端目录、拿不到 chat 行再回退旧 `/api/v1/models`；
+`parseModels` 倍率优先级：`display_multiplier` > 展示名后缀 > 静态表实测值。
+0/空 `display_multiplier` 不当倍率（也不当免费声明）。
+
 ## 6. 性能基线
 
 2026-11-23 15:5x，本机直连与经 magpie 网关：

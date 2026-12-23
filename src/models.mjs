@@ -48,7 +48,8 @@
 //   qwen-image-3.0-pro）。它们**不是对话模型**，列出来就是让用户选中一个必然
 //   失败的东西 —— `parseModels` 按 `type === "chat"` 过滤掉了。
 //
-// 倍率从展示名尾部 `(x2.0)` / `（x0.8）` 拆出，作为 `rate` 上报。
+// 倍率取自上游展示名尾部 `(x2.0)` / `（x0.8）`；2026-12-24 起桌面端目录行
+// 另带 `display_multiplier` 字段（`/api/v1/desktop/models`），live 目录优先读它。
 
 import { _pure } from "./pure.mjs"
 import { PROVIDER_NAME, NPM, INTEGRATION_BASE } from "./constants.mjs"
@@ -79,6 +80,8 @@ const SNAPSHOT = [
   // 2026-12-10 上游把 dated id 改成带点的形式；两个都留在静态表：
   // 新 id 是上游目录当前下发的，旧 id 仍被 magpie 路由组/收藏引用，删了会断。
   ["deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash 1017", 1_048_576, 384_000, true, true],
+  // 2026-12-14 DeepSeek 发布 1214 快照；2026-12-24 桌面端目录该条为推荐模型、x2.0。
+  ["deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214", 1_000_000, 393_216, true, true],
   ["Hy4-Flash", "Hy4 Flash", 1_000_000, 64_000, true, true],
   ["MiniMax-M3", "MiniMax M3", 1_048_576, 512_000, true, true],
   ["Kimi-k2.6", "Kimi k2.6", 262_144, 65_536, true, true],
@@ -91,26 +94,29 @@ const SNAPSHOT = [
 const EFFORTS = ["none", "low", "medium", "high", "xhigh"]
 
 /**
- * 实测倍率（取自上游展示名尾部；2026-10-26 首测，2026-11-20 复核）。
+ * 实测倍率（2026-10-26 首测；2026-11-20、2026-12-24 复核）。
  *
- * ⚠ 这个表**只用于静态兜底**；活目录走 `parseModels`，倍率从上游直接解析。
+ * ⚠ 这个表**只用于静态兜底**；活目录优先读桌面端 `display_multiplier`
+ *   （`/api/v1/desktop/models`，2026-12-24 实测），其次展示名后缀，两者都没有才沿用它。
  *
- * ⚠ **2026-11-20 起 Spark-X2.6 不再免费**：展示名从 `(限时免费)(x0.0)` 变成 `(x2.5)`，
- *   而且它成了上游的默认模型。这里必须跟着改 —— 静态表若还标 `free: true`，
- *   magpie 的 Free-first 路由会把它当成零成本优先派发，用户以为免费却在烧积分。
- *   现在只有 `spark-x` 仍是 `x0.0`。
+ * ⚠ 2026-12-24 桌面端目录实修复核：spark-x2.6 = x1.0（不再是 x2.5）、
+ *   qwen3.8-flash = x1.0、Hy4-Flash = x0.5、deepseek-v4.1-flash-1214 = x2.0、
+ *   GLM-5.3-Flash = x0.8。旧版展示名里的数字是历史值；上游改用
+ *   `display_multiplier` 下发后倍率会随版本调整，静态表只是离线退化值。
+ *   静态表里 `free` 仍须与上游一致：只有 `spark-x` 是 `x0.0`。
  */
 const RATE_HINT = {
-  "spark-x2.6": "(x2.5)",
+  "spark-x2.6": "(x1.0)",
   "spark-x": "(x0.0)",
   [DEEPSEEK_DATED_ID]: "(x2.0)",
   "deepseek-v4.1-flash-1017": "(x2.0)",
-  "Hy4-Flash": "", // 上游新模型，未公示倍率 → 不猜（rate 字段留空，free=false）
+  "deepseek-v4.1-flash-1214": "(x2.0)",
+  "Hy4-Flash": "(x0.5)",
   "MiniMax-M3": "(x4.0)",
   "Kimi-k2.6": "(x6.5)",
   "qwen-3.8-max": "(x12.0)",
   "GLM-5.3-Flash": "(x0.8)",
-  "qwen3.8-flash": "(x0.8)",
+  "qwen3.8-flash": "(x1.0)",
   "mimo-v2.5": "(x3.3)",
 }
 

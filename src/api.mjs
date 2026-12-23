@@ -405,7 +405,26 @@ export async function claimDailyQuota(session, options = {}) {
 // ════════════════════════════════════════════════════════════════════
 
 export async function fetchModels(session, fetcher = fetch) {
-  const res = await rawGet(`${INTEGRATION_BASE}/api/v1/models`, integrationHeaders(assertSession(session)), fetcher)
+  const clean = assertSession(session)
+  // 桌面端 2.0.2 起倍率不再写在展示名里，改由 `/api/v1/desktop/models` 的
+  // `display_multiplier` 字段下发（2026-12-24 实测）；旧 `/api/v1/models` 只剩能力与窗口。
+  // 先读桌面端目录，拿不到 chat 行再回退旧目录。
+  // 桌面端端点不可用时静默回退旧目录（部分历史离线 fetcher 只放行 /api/v1/models）；
+  // 但上游明确判鉴权失效要照常上抛，不能把过期账号当成「没倍率」。
+  try {
+    const desktop = await readCatalog("/api/v1/desktop/models", clean, fetcher)
+    if (desktop.models.length) return desktop.models
+  } catch (error) {
+    if (error?.signIn === "expired") throw error
+  }
+  const legacy = await readCatalog("/api/v1/models", clean, fetcher)
+  if (legacy.models.length) return legacy.models
+  throw httpError(502, "Loomy 模型目录为空或格式不认识")
+}
+
+/** 读一条模型目录；鉴权失效/网络失败按既有判据抛，空目录原样返回给上层决定回退。 */
+async function readCatalog(pathAndQuery, session, fetcher) {
+  const res = await rawGet(`${INTEGRATION_BASE}${pathAndQuery}`, integrationHeaders(session), fetcher)
   // 连不上 / 超时：按 R8 归 503/504，绝不落 502（502 = 上游给了明确错误体，宿主不换号）。
   if (res.error) throw networkError("模型目录查询", res.error)
   if (!res.ok) throw httpError(res.status, `模型目录查询返回 HTTP ${res.status}`)
@@ -416,9 +435,7 @@ export async function fetchModels(session, fetcher = fetch) {
   if (isAuthErrorCode(businessCode(res.body))) {
     throw signInExpired(`模型目录查询：${businessMessage(res.body) || "登录已失效，请重新登录"}`)
   }
-  const models = parseModels(res.body)
-  if (!models.length) throw httpError(502, "Loomy 模型目录为空或格式不认识")
-  return models
+  return { models: parseModels(res.body) }
 }
 
 function readNum(value) {
